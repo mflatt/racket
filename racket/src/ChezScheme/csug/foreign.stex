@@ -4011,6 +4011,15 @@ that \scheme{Sforeign_symbol} raises an exception when an attempt is made
 to register an existing name, whereas \scheme{Sregister_symbol}
 permits existing names to be redefined.
 
+\begin{flushleft}
+\cfunction{void *}{Sforeign_lookup}{const char *\var{name}}
+\end{flushleft}
+
+\noindent
+\scheme{Sforeign_lookup} returns the address of the foreign entry point
+that is visible to Scheme as \var{name}, or \scheme{NULL} if there is
+none.
+
 \parheader{Obtaining Scheme entry points}
 \scheme{Sforeign_callable_entry_point} extracts the entry point from a code
 object produced by \scheme{foreign-callable}, performing the same

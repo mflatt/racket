@@ -521,22 +521,35 @@ To target WebAssembly via Emscripten and `emcc`, use the
 
  ./configure --emscripten
 
-The default machine type is pb, but using the `--threads` and/or
-`--pbarch` flags can adjust it to tpb, pb32l, or tpb32l. Boot files
+The default machine type is pb, but using flags such as `--threads`
+and/or `--pbarch` can adjust it to tpb, pb32l, or tpb32l. Boot files
 for the machine type must be built already, and the configured
 workarea is for building an executable and running output via node
 with `make run`. The default workarea name is prefixed with "em-", so
 output is written to "em-<machine type>/bin/"<machine type>",
 including "scheme.js" and "scheme.html".
 
-Boot files will be included in the result as preloads. Use
-`--empetite` to omit the compiler as the "scheme.boot" boot file,
-keeping only the runtime system as the "petite.boot" boot file.
+Each of "scheme.html" and "scheme.js" is self-contained. Open
+"scheme.html" directly in a browser (no web server is needed) to get a
+console where Scheme runs in a worker:
+
+ * Enter submits input when parentheses are balanced, Shift-Enter adds
+   a newline, Ctrl-Enter submits unconditionally, and Ctrl-D on an
+   empty line sends an end-of-file. The up and down arrows navigate
+   input history.
+
+ * There's no way to interrupt a computation, but the "Restart" button
+   starts again with a fresh Scheme process.
+
+See "IMPLEMENTATION.md" for more information about Emscripten builds,
+including the `--emasyncify`, `--enable-libffi`, and `--emdlopen`
+options and using `--threads`.
 
 To build Emscripten output that runs a specific program, compile the
 program as a boot file that sets the `scheme-start` parameter, then
 supply that boot file's path to `./configure` using the `--emboot=...`
-flag. For example, suppose "demo.ss" contains the following:
+flag. The program's console input and output use the same page. For
+example, suppose "demo.ss" contains the following:
 
  (define (go)
    (let loop ([i 10000000])
@@ -547,11 +560,14 @@ flag. For example, suppose "demo.ss" contains the following:
                  (time (go))))
 
 To compile this file, you'll need a build that runs on the current
-machine for the target machine type, probably like this:
+machine for the target machine type, possibly like this in the case of
+a pb target (see CROSS COMPILING below for more information):
 
- ./configure --pb
+ ./configure
  make
+ make pb.bootquick
  make run
+ (load "xc-pb/s/xpatch")
 
 Using that build, create a boot file "demo.boot":
 

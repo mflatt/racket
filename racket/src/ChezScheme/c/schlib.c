@@ -243,13 +243,15 @@ void S_call_help(ptr tc_in, IBOOL singlep, IBOOL lock_ts) {
 
   /* lock caller's code object, since his return address is sitting in
      the C stack and we may end up in a garbage collection */
-    code = CP(tc);
+    code = CP(tc_in);
     if (Sprocedurep(code)) code = CLOSCODE(code);
     if (!FIXMEDIATE(code) && !Scodep(code))
       S_error_abort("S_call_help: invalid code pointer");
     S_immobilize_object(code);
 
-    CP(tc) = AC1(tc);
+    /* Use `tc_in` instead of the volatile `tc` until `SETJMP`, which avoids
+       multiple accesses to a volatile variable within an expression */
+    CP(tc_in) = AC1(tc_in);
 
     jb = CREATEJMPBUF();
     if (jb == NULL)
@@ -257,13 +259,13 @@ void S_call_help(ptr tc_in, IBOOL singlep, IBOOL lock_ts) {
     if (lock_ts) {
       /* Lock a code object passed in TS, which is a more immediate
          caller whose return address is on the C stack */
-      S_immobilize_object(TS(tc));
-      CCHAIN(tc) = Scons(Scons(TO_PTR(jb), Scons(code,TS(tc))), CCHAIN(tc));
+      S_immobilize_object(TS(tc_in));
+      CCHAIN(tc_in) = Scons(Scons(TO_PTR(jb), Scons(code,TS(tc_in))), CCHAIN(tc_in));
     } else {
-      CCHAIN(tc) = Scons(Scons(TO_PTR(jb), Scons(code,Sfalse)), CCHAIN(tc));
+      CCHAIN(tc_in) = Scons(Scons(TO_PTR(jb), Scons(code,Sfalse)), CCHAIN(tc_in));
     }
 
-    FRAME(tc, -1) = CCHAIN(tc);
+    FRAME(tc_in, -1) = CCHAIN(tc_in);
 
     switch (SETJMP(jb)) {
         case 0: /* first time */

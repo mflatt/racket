@@ -462,6 +462,10 @@ typedef int tputsputcchar;
 #define NSECMTIME(sb) (sb).st_mtim.tv_nsec
 #define ICONV_INBUF_TYPE char **
 #define UNUSED_SUB_INDEX , UNUSED int sub_index
+#ifdef EMSCRIPTEN_DLOPEN
+/* linked with `-s MAIN_MODULE=1` so that `dlopen` and `dlsym` work */
+# define LOAD_SHARED_OBJECT
+#endif
 #endif
 
 /*****************************************/

@@ -709,8 +709,8 @@
       [(pb)
        (unless (vector? x)
          ($oops 'foreign-callable-entry-point "~s is not a vector" x))
-       (bitwise-and (bitwise-arithmetic-shift-left (vector-ref x 2) (constant fixnum-offset))
-                    (- (bitwise-arithmetic-shift-left 1 (constant ptr-bits)) 1))]
+       ;; see `S_ffi_closure` in "ffi.c"
+       (vector-ref x 2)]
       [else
        (unless ($code? x)
          ($oops 'foreign-callable-entry-point "~s is not a code object" x))
