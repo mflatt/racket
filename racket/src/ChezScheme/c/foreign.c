@@ -61,6 +61,7 @@ static ptr lookup_static(const char *s);
 #ifdef LOAD_SHARED_OBJECT
 static ptr lookup_dynamic(const char *s, ptr tbl);
 #endif
+static ptr lookup_address(const char *s);
 static ptr lookup(const char *s);
 static ptr remove_foreign_entry(const char *s);
 static ptr lookup_foreign_entry(const char *s);
@@ -161,16 +162,25 @@ static ptr lookup_dynamic(const char *s, ptr tbl) {
 }
 #endif /* LOAD_SHARED_OBJECT */
 
+static ptr lookup_address(const char *s) {
+#ifdef LOOKUP_DYNAMIC
+    ptr x = lookup_dynamic(s, S_foreign_dynamic);
+    if (x != addr_to_ptr(0)) return x;
+#endif /* LOOKUP_DYNAMIC */
+
+    return lookup_static(s);
+}
+
+/* Returns NULL if there is no entry. Does not allocate. */
+void *Sforeign_lookup(const char *s) {
+    return ptr_to_addr(lookup_address(s));
+}
+
 static ptr lookup(const char *s) {
     iptr b; ptr p;
     ptr x;
 
-#ifdef LOOKUP_DYNAMIC
-    x = lookup_dynamic(s, S_foreign_dynamic);
-    if (x == addr_to_ptr(0))
-#endif /* LOOKUP_DYNAMIC */
-
-    x = lookup_static(s);
+    x = lookup_address(s);
     if (x == addr_to_ptr(0)) return x;
 
     tc_mutex_acquire();
@@ -266,6 +276,13 @@ static void load_shared_object(const char *path) {
     } else
 #endif /* machine types */
     {
+#if defined(__EMSCRIPTEN__)
+        /* Emscripten's `dlopen` can fall back to fetching a file that
+           is not in the virtual filesystem, and that fetch fails with
+           a JavaScript exception instead of returning NULL */
+        if (path && (access(path, R_OK) != 0))
+            S_error2("", "(while loading ~a) ~a", Sstring_utf8(path, -1), Sstring_utf8(strerror(errno), -1));
+#endif
         handle = dlopen(path, RTLD_NOW);
         if (handle == (void *)NULL)
             S_error2("", "(while loading ~a) ~a", Sstring_utf8(path, -1), s_dlerror());

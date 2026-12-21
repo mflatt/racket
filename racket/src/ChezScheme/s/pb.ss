@@ -1703,6 +1703,12 @@
                   (set! ,lo ,(%inline call-arena-out (immediate ,off)))
                   (set! ,hi ,(%inline call-arena-out (immediate ,(fx+ off 4))))))))
 
+          ;; Doubles, single-precision floats (represented as doubles), and
+          ;; 64-bit integers are 8-byte aligned, which matters only when
+          ;; pointers are 32 bits; must be consistent with `align_arena`
+          ;; in "ffi.c"
+          (define (align-8 off) (fxlogand (fx+ off 7) -8))
+
           (lambda (types in? unboxed-fp?)
             (let loop ([types types] [locs '()] [encs '()] [off 0])
               (if (null? types)
@@ -1711,29 +1717,31 @@
                         [types (cdr types)])
                     (nanopass-case (Ltype Type) type
                       [(fp-double-float)
-                       (loop types
-                             (cons (if in?
-                                       (if unboxed-fp?
-                                           (load-double/unboxed off)
-                                           (load-double/boxed off))
-                                       (if unboxed-fp?
-                                           (save-double/unboxed off)
-                                           (save-double/boxed off)))
-                                   locs)
-                             (cons (constant ffi-typerep-double) encs)
-                             (fx+ off 8))]
+                       (let ([off (align-8 off)])
+                         (loop types
+                               (cons (if in?
+                                         (if unboxed-fp?
+                                             (load-double/unboxed off)
+                                             (load-double/boxed off))
+                                         (if unboxed-fp?
+                                             (save-double/unboxed off)
+                                             (save-double/boxed off)))
+                                     locs)
+                               (cons (constant ffi-typerep-double) encs)
+                               (fx+ off 8)))]
                       [(fp-single-float)
-                       (loop types
-                             (cons (if in?
-                                       (if unboxed-fp?
-                                           (load-double/unboxed off)
-                                           (load-double/boxed off))
-                                       (if unboxed-fp?
-                                           (save-double/unboxed off)
-                                           (save-double/boxed off)))
-                                   locs)
-                             (cons (constant ffi-typerep-float) encs)
-                             (fx+ off 8))]
+                       (let ([off (align-8 off)])
+                         (loop types
+                               (cons (if in?
+                                         (if unboxed-fp?
+                                             (load-double/unboxed off)
+                                             (load-double/boxed off))
+                                         (if unboxed-fp?
+                                             (save-double/unboxed off)
+                                             (save-double/boxed off)))
+                                     locs)
+                               (cons (constant ffi-typerep-float) encs)
+                               (fx+ off 8)))]
                       [(fp-ftd& ,ftd ,fptd)
                        (loop types
                              (cons (if in?
@@ -1755,15 +1763,16 @@
                       [else
                        (cond
                          [(64-bit-type-on-32-bit? type)
-                          (loop types
-                                (cons (if in?
-                                          (load-two-int off)
-                                          (save-two-int off))
-                                      locs)
-                                (nanopass-case (Ltype Type) type
-                                  [(fp-integer ,bits) (cons (constant ffi-typerep-sint64) encs)]
-                                  [else (cons (constant ffi-typerep-uint64) encs)])
-                                (fx+ off 8))]
+                          (let ([off (align-8 off)])
+                            (loop types
+                                  (cons (if in?
+                                            (load-two-int off)
+                                            (save-two-int off))
+                                        locs)
+                                  (nanopass-case (Ltype Type) type
+                                    [(fp-integer ,bits) (cons (constant ffi-typerep-sint64) encs)]
+                                    [else (cons (constant ffi-typerep-uint64) encs)])
+                                  (fx+ off 8)))]
                          [else
                           (loop types
                                 (cons (if in?

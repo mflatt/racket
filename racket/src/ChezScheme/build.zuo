@@ -209,7 +209,8 @@
                    (lambda (path token)
                      (rule (add-x86-64-level-target
                             xm
-                            (if record-from-pb?
+                            (if (and record-from-pb?
+                                     (not (equal? xm "pb")))
                                 ;; declare dependency on pb instead of host,
                                 ;; so we don't rebuild via pb:
                                 via-pb-files
@@ -317,6 +318,12 @@
                    (build (find-target "build" (c-targets-at (make-at-dir (at-dir "c")) vars))
                           token))]
 
+       ;; Builds the kernel only as a library, without an executable:
+       [:target kernel-lib (workarea)
+                ,(lambda (token)
+                   (build (find-target "lib" (c-targets-at (make-at-dir (at-dir "c")) vars))
+                          token))]
+
        [:target install ()
                 ,(lambda (token)
                    (check-not-kernel-only)
@@ -343,8 +350,25 @@
                    (cond
                      [(equal? (hash-ref config 'exeSuffix "") ".html")
                       ;; must be an Emscripten build...
+                      (define jspi-flag
+                        ;; Some versions of Node need a flag to enable JSPI,
+                        ;; but the flag is an error where it's not needed
+                        (cond
+                          [(equal? (hash-ref config 'emSuspend "") "jspi")
+                           (define p (shell "node -p" (string->shell "typeof WebAssembly.Suspending")
+                                            (hash 'stdout 'pipe)))
+                           (define type (fd-read (hash-ref p 'stdout) eof))
+                           (fd-close (hash-ref p 'stdout))
+                           (process-wait (hash-ref p 'process))
+                           (if (glob-match? "undefined*" type)
+                               "--experimental-wasm-jspi"
+                               "")]
+                          [else ""]))
                       (shell (build-shell "cd" (string->shell (at-dir "bin" m))
-                                          "&& node scheme.js"))]
+                                          "&&" (if (eq? 'unix (system-type)) "exec" "")
+                                          "node" jspi-flag "scheme.js"
+                                          (string-join (map string->shell args)))
+                             (hash 'exec? (eq? 'unix (system-type))))]
                      [else
                       (define t (find-target "run" (s-targets-at (make-at-dir (at-dir "s")) vars)))
                       (build (command-target->target t args)

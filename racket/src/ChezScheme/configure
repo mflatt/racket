@@ -116,6 +116,8 @@ pbendian=l
 emscripten=no
 x86_64_level=1
 empetite=no
+emasyncify=no
+emdlopen=no
 android=no
 crossCompile=no
 moreBootFiles=
@@ -454,6 +456,12 @@ while [ $# != 0 ] ; do
     --empetite)
       empetite=yes
       ;;
+    --emasyncify)
+      emasyncify=yes
+      ;;
+    --emdlopen)
+      emdlopen=yes
+      ;;
     --cross)
       crossCompile=yes
       ;;
@@ -492,7 +500,7 @@ while [ $# != 0 ] ; do
       LDFLAGS=`echo $1 | sed -e 's/^LDFLAGS=//'`
       ;;
     LDFLAGS+=*)
-      LDFLAGS=`echo $1 | sed -e 's/^LDFLAGS+=//'`
+      LDFLAGS="$LDFLAGS "`echo $1 | sed -e 's/^LDFLAGS+=//'`
       ;;
     LIBS=*)
       LIBS=`echo $1 | sed -e 's/^LIBS=//'`
@@ -748,6 +756,8 @@ if [ "$help" = "yes" ]; then
   echo "  --boot=<machine type>-<tag>       build from prepared variant (e.g., pbchunk)"
   echo "  --emboot=\"<file> ...\"             additional boot <file>s with emscripten"
   echo "  --empetite                        omit \"scheme.boot\" with emscripten"
+  echo "  --emasyncify                      use Asyncify instead of JSPI with emscripten"
+  echo "  --emdlopen                        support load-shared-object with emscripten"
   echo "  --start=<name>                    load <boot>.boot instead of <exe>.boot"
   echo "  --[no]gzip-man-pages              compress manual pages ($gzipmanpages)"
   echo "  --workarea=<pathname>             build directory ($w)"
@@ -914,6 +924,12 @@ if [ "$addflags" = "yes" ] ; then
     fi
 fi
 
+# Suspending via JSPI requires WebAssembly-native `longjmp` support, and
+# the choice must be consistent for all objects
+if [ "$emscripten" = "yes" -a "$emasyncify" = "no" -a "$addflags" = "yes" ] ; then
+    CFLAGS="${CFLAGS} -s SUPPORT_LONGJMP=wasm"
+fi
+
 # Add libffi library, unless suppressed by --disable-auto-flags
 if [ "$addflags" = "yes" ] ; then
     if [ "$libffi" = "yes" ] ; then
@@ -1012,6 +1028,7 @@ zlibConfigureFlags=
 exeExtraDeps=
 exePostStep=":"
 exeSuffix=
+emSuspend=
 
 # compile flags for c/Mf-unix and mats/Mf-unix
 case "${flagsmuni}" in
@@ -1069,7 +1086,26 @@ case "${flagsmuni}" in
         mdldflags="-mi386nto"
         ;;
     em)
-        mdlinkflags="-s EXIT_RUNTIME=1 -s ALLOW_MEMORY_GROWTH=1"
+        mdlinkflags="-s EXIT_RUNTIME=1 -s ALLOW_MEMORY_GROWTH=1 -s SINGLE_FILE=1"
+        mdlinkflags="${mdlinkflags} -Wl,--wrap=read -Wl,--wrap=write"
+        if [ "$emasyncify" = yes ]; then
+            emSuspend=asyncify
+            mdlinkflags="${mdlinkflags} -s ASYNCIFY=1 -s ASYNCIFY_STACK_SIZE=65536"
+        else
+            emSuspend=jspi
+            mdlinkflags="${mdlinkflags} -s JSPI=1"
+        fi
+        if [ "$emdlopen" = yes ]; then
+            # Dynamic linking, where the main module exports all symbols
+            mdlinkflags="${mdlinkflags} -s MAIN_MODULE=1"
+        fi
+        if [ "$libffi" = yes ]; then
+            # libffi closures are added to the function table, and libffi's
+            # JavaScript code uses these functions without declaring them
+            mdlinkflags="${mdlinkflags} -s ALLOW_TABLE_GROWTH=1"
+            mdlinkflags="${mdlinkflags} -s EXPORTED_FUNCTIONS=_main,_malloc,_free"
+            mdlinkflags="${mdlinkflags} -s EXPORTED_RUNTIME_METHODS=stackSave,stackAlloc,stackRestore"
+        fi
         ;;
 esac
 
@@ -1206,6 +1242,8 @@ mdlinkflags=$mdlinkflags
 exeExtraDeps=$exeExtraDeps
 exePostStep=$exePostStep
 exeSuffix=$exeSuffix
+emSuspend=$emSuspend
+emDlopen=$emdlopen
 zlibConfigureEnv=$zlibConfigureEnv
 zlibConfigureFlags=
 CC_FOR_BUILD=$CC_FOR_BUILD
