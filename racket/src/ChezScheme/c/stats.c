@@ -472,6 +472,17 @@ ptr S_mktime(ptr dtvec) {
   tmx.tm_isdst = -1; /* have mktime determine the DST status */
   if ((tx = mktime(&tmx)) == (time_t)-1) return Sfalse;
 
+#ifdef __EMSCRIPTEN__
+  /* Emscripten's mktime does not set `tm_gmtoff` or `tm_zone` */
+  {
+    struct tm tml;
+    if (localtime_r(&tx, &tml) != NULL) {
+      tmx.tm_gmtoff = tml.tm_gmtoff;
+      tmx.tm_zone = tml.tm_zone;
+    }
+  }
+#endif
+
  /* mktime may have normalized some values, set wday and yday */
   INITVECTIT(dtvec, dtvec_sec) = Sinteger(tmx.tm_sec);
   INITVECTIT(dtvec, dtvec_min) = Sinteger(tmx.tm_min);

@@ -209,7 +209,8 @@
                    (lambda (path token)
                      (rule (add-x86-64-level-target
                             xm
-                            (if record-from-pb?
+                            (if (and record-from-pb?
+                                     (not (equal? xm "pb")))
                                 ;; declare dependency on pb instead of host,
                                 ;; so we don't rebuild via pb:
                                 via-pb-files
@@ -228,7 +229,10 @@
            token))
   
   (define (run-tests token name [vars vars])
-    (check-not-kernel-only)
+    ;; an Emscripten build is kernel-only, but it can run tests in Node
+    ;; when configured with `--emnodefs`
+    (unless (equal? (hash-ref config 'emNodefs "no") "yes")
+      (check-not-kernel-only))
     (build (find-target name
                         ((dynamic-require (at-source "mats/build.zuo") 'targets-at)
                          (make-at-dir (at-dir "mats"))
@@ -317,6 +321,12 @@
                    (build (find-target "build" (c-targets-at (make-at-dir (at-dir "c")) vars))
                           token))]
 
+       ;; Builds the kernel only as a library, without an executable:
+       [:target kernel-lib (workarea)
+                ,(lambda (token)
+                   (build (find-target "lib" (c-targets-at (make-at-dir (at-dir "c")) vars))
+                          token))]
+
        [:target install ()
                 ,(lambda (token)
                    (check-not-kernel-only)
@@ -341,10 +351,15 @@
        [:target run ()
                 ,(lambda (token . args)
                    (cond
-                     [(equal? (hash-ref config 'exeSuffix "") ".html")
+                     [(emscripten-config? (lambda (k) (hash-ref config k #f)))
                       ;; must be an Emscripten build...
+                      (define-values (node node-args)
+                        (em-node-command (lambda (k) (hash-ref config k #f)) "scheme.js"))
                       (shell (build-shell "cd" (string->shell (at-dir "bin" m))
-                                          "&& node scheme.js"))]
+                                          "&&" (if (eq? 'unix (system-type)) "exec" "")
+                                          (string->shell node)
+                                          (string-join (map string->shell (append node-args args))))
+                             (hash 'exec? (eq? 'unix (system-type))))]
                      [else
                       (define t (find-target "run" (s-targets-at (make-at-dir (at-dir "s")) vars)))
                       (build (command-target->target t args)

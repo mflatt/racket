@@ -1430,7 +1430,7 @@ rebuild Scheme sources that are part of Chez Scheme.
 
 In the special case of using "boot/*machine-type*-*tag*" to target
 WebAssembly via Emscripten, a boot file added via `ARGS` will be
-included as a preload automatically and should not be listed again
+embedded automatically and should not be listed again
 later with `--emboot`.
 
 ### Internal pbchunk Protocol
@@ -1449,6 +1449,85 @@ function code to call that function, or it might return the address of
 code to go back to running in interpreted mode for the same code
 object where it started; that is, general jumps and bailing out of
 chunk mode are implemented in the same way.
+
+# Emscripten Builds for WebAssembly
+
+When building for WebAssembly via Emscripten, the executable waits for
+console input using WebAssembly JavaScript Promise Integration (JSPI),
+both in a browser via "scheme.html" and in Node via "scheme.js" (as
+used by `make run`). JSPI requires a recent browser or Node version.
+To support older ones, use `--emasyncify` to build with Emscripten's
+Asyncify transformation, instead, but expect bytecode interpretation
+to be slower (by 20% to 40% on small benchmarks).
+
+With `--threads`, creating a thread in a browser requires shared
+memory, and browsers allow that only for a page that is served via
+HTTP(S) with the headers `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`.
+
+Without libffi, `foreign-procedure` supports only a fixed set of
+argument and result types (enough to access kernel functions), and
+`foreign-callable` is not supported. To support the full foreign
+interface, supply `--enable-libffi` along with `--pbarch` and a libffi
+(version 3.5.2 or later) that is compiled with Emscripten via
+`CPPFLAGS+="-I/path/to/libffi/include"` and
+`LDFLAGS+="-L/path/to/libffi/lib"`. Foreign functions are found by
+name only if they are registered using `Sforeign_symbol` or
+`Sregister_symbol`, unless `--emdlopen` is used as described below. A
+libffi call goes through JavaScript, and JSPI cannot suspend a program
+when JavaScript frames are on the stack. So, in the default JSPI mode,
+console input cannot be read by a callable that is called through
+libffi, or after escaping from such a callable. Compiled code and boot
+files for pb32l and tpb32l that were created before libffi support for
+Emscripten was added must be rebuilt, because the arena layout for
+foreign-call arguments changed to align 8-byte values.
+
+By default, `load-shared-object` is not supported, even with
+`--enable-libffi`. Use `--emdlopen` to link with Emscripten's
+dynamic-linking support (`-s MAIN_MODULE=1`), so that
+`load-shared-object` can load an Emscripten "side module" and so that
+`(load-shared-object #f)` makes the executable's own exported C
+functions available. Emscripten exports only functions that are
+compiled as position-independent code, so `--emdlopen` also adds
+`-fPIC` to `CFLAGS`; that makes the Chez Scheme C API, such as
+`Scons`, available to side modules. Use `emcc -s SIDE_MODULE=1` to
+compile a side module, and compile with `-pthread` when Chez Scheme is configured
+with `--threads`. The side module must be available in Emscripten's
+virtual filesystem, for example by adding `--embed-file <path>@<name>`
+to `LDFLAGS` when configuring. Dynamic linking makes the executable
+larger, and Emscripten considers dynamic linking combined with threads
+experimental.
+
+To link the generated "libkernel.a" into a different executable, use
+the same compiler and linker flags that the build uses, as recorded in
+`CFLAGS` and `mdlinkflags` in the workarea's "Mf-config". In
+particular, with the default JSPI mode, all objects are compiled with
+`-s SUPPORT_LONGJMP=wasm`, so an application that links to
+"libkernel.a" must use that flag, too. The console support in
+"c/em-console.c", "c/em-node.js", and "c/em-page.html" is not part of
+"libkernel.a".
+
+To run tests, configure with `--emnodefs`. That option links the
+executable with Emscripten's NODEFS support and "c/em-nodefs.js",
+which, when running in Node, mounts each top-level directory of the
+host filesystem at the same path in Emscripten's virtual filesystem,
+keeps the current directory in sync with the host's, and copies the
+host's environment variables. Test targets such as `make test-one` and
+`make test` then run the mats in Node. The mats see `(embedded?)` as
+true, and `*scheme*` is a command that runs "scheme.js" in Node.
+Since `open-process-ports` cannot start a subprocess, but Emscripten
+implements `system` in Node, the mats' `separate-eval` and similar
+helpers use `system` with files for input and output, and tests that
+need a subprocess with ports are skipped. Tests in "ftype.ms" that
+compile C code are also skipped. The "foreign.ms" tests run only
+when Chez Scheme is also configured with `--enable-libffi` and
+`--emdlopen`, in which case "foreign1.so" is compiled as a side
+module; tests there that deliberately call a C function using the
+wrong type are skipped, because WebAssembly traps on such a call.
+Emscripten's default C stack is small (64 KB), which limits the depth
+of nested callbacks through `foreign-callable`, so "foreign.ms" uses a
+smaller depth when embedded; add `-s STACK_SIZE=<bytes>` to `LDFLAGS`
+to allow deeper nesting.
 
 # Changing the Version Number
 

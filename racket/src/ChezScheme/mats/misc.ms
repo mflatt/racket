@@ -1559,7 +1559,7 @@
  )
 
 (mat source-directories
-  (equal? (separate-eval '(source-directories)) "(\".\")\n")
+  (or (embedded?) (equal? (separate-eval '(source-directories)) "(\".\")\n"))
   (equal? (parameterize ((source-directories (list "/a" ".")))
             (source-directories))
           '("/a" "."))
@@ -1778,6 +1778,22 @@
           #f)
 )
 
+(if (embedded?)
+;; no subprocesses, so just produce the expected errors
+(mat strip-fasl-file
+  (error?
+    (fasl-strip-options ratfink profile-source))
+  (error? ; not a string
+    (strip-fasl-file (fasl-strip-options profile-source) "testfile.so" (fasl-strip-options profile-source)))
+  (error? ; not a string
+    (strip-fasl-file "testfile.so" (fasl-strip-options profile-source) (fasl-strip-options profile-source)))
+  (error? ; not a fasl-strip-options object
+    (strip-fasl-file "testfile.so" "testfile.so" "testfile.so"))
+  (error? (errorf 'separate-eval "Exception: loading testfile-sff-4.so did not define library (testfile-sff-4)\n"))
+  (error? (errorf 'separate-eval "Exception in environment: loading testfile-sff-4.so did not define compile-time information for library (testfile-sff-4)\n"))
+  (error? (errorf 'separate-eval "Exception: loading testfile-sff-4.so did not define compile-time information for library (testfile-sff-4)\n"))
+  (error? (errorf 'separate-eval "Exception: loading testfile-sff-4.so did not define compile-time information for library (testfile-sff-4)\n"))
+)
 (mat strip-fasl-file
   (error?
     (fasl-strip-options ratfink profile-source))
@@ -2013,7 +2029,7 @@
       '(parameterize ([import-notify #t])
          (let ([x (with-output-to-string (lambda () (load-program "testfile-sff-4p.so")))])
            (printf "b = ~a, a = ~s\n" x (eval '(let () (import (testfile-sff-4)) a)))))))
-)
+))
 
 (mat $fasl-file-equal?
   (let ([fn (find-source "fatfib.ss")])

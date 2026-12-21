@@ -26,6 +26,12 @@
 #define ptr_to_addr(p) TO_VOIDP(p)
 #define addr_to_ptr(a) TO_PTR(a)
 
+/* an address stored in a table is kept as an exact integer, because a
+ * raw address could be the same as `forward_marker`; that happens with
+ * Emscripten, where a function pointer is a small index */
+#define addr_to_entry(a) Sunsigned((uptr)TO_PTR(a))
+#define entry_to_ptr(e) TO_PTR(Sunsigned_value(e))
+
 /* a shared object's handle is not necessarily an address, so it could
  * look like a pointer into the heap; keep it as an exact integer */
 #define ptr_to_handle(p) TO_VOIDP(Sunsigned_value(p))
@@ -61,6 +67,7 @@ static ptr lookup_static(const char *s);
 #ifdef LOAD_SHARED_OBJECT
 static ptr lookup_dynamic(const char *s, ptr tbl);
 #endif
+static ptr lookup_address(const char *s);
 static ptr lookup(const char *s);
 static ptr remove_foreign_entry(const char *s);
 static ptr lookup_foreign_entry(const char *s);
@@ -106,7 +113,7 @@ static ptr lookup_static(const char *s) {
   b = symhash(s);
   for (p = Svector_ref(S_G.foreign_static, b); p != Snil; p = Scdr(p))
     if (strcmp(s, (char *)&BVIT(Scar(Scar(p)),0)) == 0)
-       return Scdr(Scar(p));
+       return entry_to_ptr(Scdr(Scar(p)));
 
   return addr_to_ptr(0);
 }
@@ -161,28 +168,37 @@ static ptr lookup_dynamic(const char *s, ptr tbl) {
 }
 #endif /* LOAD_SHARED_OBJECT */
 
+static ptr lookup_address(const char *s) {
+#ifdef LOOKUP_DYNAMIC
+    ptr x = lookup_dynamic(s, S_foreign_dynamic);
+    if (x != addr_to_ptr(0)) return x;
+#endif /* LOOKUP_DYNAMIC */
+
+    return lookup_static(s);
+}
+
+/* Returns NULL if there is no entry. Does not allocate. */
+void *Sforeign_lookup(const char *s) {
+    return ptr_to_addr(lookup_address(s));
+}
+
 static ptr lookup(const char *s) {
     iptr b; ptr p;
     ptr x;
 
-#ifdef LOOKUP_DYNAMIC
-    x = lookup_dynamic(s, S_foreign_dynamic);
-    if (x == addr_to_ptr(0))
-#endif /* LOOKUP_DYNAMIC */
-
-    x = lookup_static(s);
+    x = lookup_address(s);
     if (x == addr_to_ptr(0)) return x;
 
     tc_mutex_acquire();
 
     b = ptrhash(x);
     for (p = Svector_ref(S_G.foreign_names, b); p != Snil; p = Scdr(p)) {
-      if (Scar(Scar(p)) == x) {
+      if (entry_to_ptr(Scar(Scar(p))) == x) {
         SETCDR(Scar(p),bvstring(s));
         goto quit;
       }
     }
-    SETVECTIT(S_G.foreign_names, b, Scons(Scons(addr_to_ptr(x),bvstring(s)),
+    SETVECTIT(S_G.foreign_names, b, Scons(Scons(addr_to_entry(x),bvstring(s)),
                                       Svector_ref(S_G.foreign_names, b)));
 
 quit:
@@ -201,7 +217,7 @@ void Sforeign_symbol(const char *s, void *v) {
 
     if ((x = lookup(s)) == addr_to_ptr(0)) {
         b = symhash(s);
-        SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), addr_to_ptr(v)),
+        SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), addr_to_entry(v)),
                                           Svector_ref(S_G.foreign_static, b)));
     } else if (ptr_to_addr(x) != v)
         S_error1("Sforeign_symbol", "duplicate symbol entry for ~s", Sstring_utf8(s, -1));
@@ -219,10 +235,10 @@ void Sregister_symbol(const char *s, void *v) {
   b = symhash(s);
   for (p = Svector_ref(S_G.foreign_static, b); p != Snil; p = Scdr(p))
     if (strcmp(s, (char *)&BVIT(Scar(Scar(p)),0)) == 0) {
-       INITCDR(Scar(p)) = addr_to_ptr(v);
+       SETCDR(Scar(p), addr_to_entry(v));
        goto quit;
     }
-  SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), addr_to_ptr(v)),
+  SETVECTIT(S_G.foreign_static, b, Scons(Scons(bvstring(s), addr_to_entry(v)),
                                       Svector_ref(S_G.foreign_static, b)));
 
  quit:
@@ -266,6 +282,13 @@ static void load_shared_object(const char *path) {
     } else
 #endif /* machine types */
     {
+#if defined(__EMSCRIPTEN__)
+        /* Emscripten's `dlopen` can fall back to fetching a file that
+           is not in the virtual filesystem, and that fetch fails with
+           a JavaScript exception instead of returning NULL */
+        if (path && (access(path, R_OK) != 0))
+            S_error2("", "(while loading ~a) ~a", Sstring_utf8(path, -1), Sstring_utf8(strerror(errno), -1));
+#endif
         handle = dlopen(path, RTLD_NOW);
         if (handle == (void *)NULL)
             S_error2("", "(while loading ~a) ~a", Sstring_utf8(path, -1), s_dlerror());
@@ -338,7 +361,7 @@ static octet *foreign_address_name(ptr addr) {
 
   b = ptrhash(addr);
   for (p = Svector_ref(S_G.foreign_names, b); p != Snil; p = Scdr(p))
-    if (Scar(Scar(p)) == (ptr)addr)
+    if (entry_to_ptr(Scar(Scar(p))) == addr)
        return &BVIT(Scdr(Scar(p)),0);
 
   return NULL;

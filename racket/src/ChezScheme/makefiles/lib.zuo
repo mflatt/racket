@@ -11,6 +11,8 @@
          make-lookup
          make-opt-lookup
          make-run-scheme
+         emscripten-config?
+         em-node-command
          session-key-for
          relevant-config
          source-version
@@ -124,6 +126,30 @@
                       0 24)
            "-")))
 
+(define (emscripten-config? lookup)
+  (equal? (lookup 'exeSuffix) ".html"))
+
+;; Returns an executable and arguments to run "scheme.js" from an
+;; Emscripten build in Node
+(define (em-node-command lookup scheme.js)
+  (define jspi-flags
+    ;; Some versions of Node need a flag to enable JSPI,
+    ;; but the flag is an error where it's not needed
+    (cond
+      [(equal? (lookup 'emSuspend) "jspi")
+       (define p (shell "node -p" (string->shell "typeof WebAssembly.Suspending")
+                        (hash 'stdout 'pipe)))
+       (define type (fd-read (hash-ref p 'stdout) eof))
+       (fd-close (hash-ref p 'stdout))
+       (process-wait (hash-ref p 'process))
+       (if (glob-match? "undefined*" type)
+           '("--experimental-wasm-jspi")
+           '())]
+      [else '()]))
+  (list (or (find-executable-path "node")
+            (error "could not find `node` to run Emscripten output"))
+        (append jspi-flags (list scheme.js))))
+
 (define (make-run-scheme at-source at-dir lookup
                          host-scheme host-workarea host-m
                          [extra-source-dirs '()]
@@ -131,11 +157,16 @@
                          [init-env (hash-ref (runtime-env) 'env)])
   (define (call-with-scheme k)
     (define-values (scheme.exe scheme-args)
-      (if host-scheme
-          ;; `host-scheme` is a command, not just an executable
-          (let ([l (shell->strings host-scheme #t)])
-            (list (find-executable-path (car l)) (cdr l)))
-          (list (build-path host-workarea "bin" host-m (.exe "scheme")) '())))
+      (cond
+        [host-scheme
+         ;; `host-scheme` is a command, not just an executable
+         (let ([l (shell->strings host-scheme #t)])
+           (list (find-executable-path (car l)) (cdr l)))]
+        [(emscripten-config? lookup)
+         ;; run in Node, which works with `--emnodefs`
+         (em-node-command lookup (build-path host-workarea "bin" host-m "scheme.js"))]
+        [else
+         (list (build-path host-workarea "bin" host-m (.exe "scheme")) '())]))
     (define env (if (or (lookup 'SCHEMEHEAPDIRS)
                         (not (equal? host-workarea "")))
                     (cons

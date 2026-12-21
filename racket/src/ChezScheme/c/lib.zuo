@@ -1,7 +1,8 @@
 #lang zuo
 
 (provide replace
-         glob-split)
+         glob-split
+         write-em-page)
 
 (define (replace a alist)
   (define old-a (assoc (car a) alist))
@@ -14,3 +15,30 @@
       [(= i (string-length str)) #f]
       [(match? (substring str i)) (cons (substring str 0 i) (substring str i))]
       [else (loop (+ i 1))])))
+
+;; Creates a self-contained page by substituting into a template, where
+;; `jspi-alternative` is #f if JSPI is not needed, otherwise a string
+;; that suggests what to do besides using a newer browser. If
+;; `needs-isolation?`, then the page checks that it can use shared
+;; memory, as needed for a program that always creates threads. This
+;; function is also used by "../../cs/c/build.zuo".
+(define (write-em-page path template-path js-path name jspi-alternative needs-isolation?)
+  (define (replace-all str from to)
+    (string-join (string-split str from) to))
+  (define js
+    ;; The code is embedded in a `script` element, so avoid sequences
+    ;; that affect HTML parsing; they can appear only within string
+    ;; literals, where the added backslash has no effect
+    (replace-all (replace-all (file->string js-path) "</script" "<\\/script")
+                 "<!--" "<\\!--"))
+  (define page
+    (foldl (lambda (from+to str)
+             (replace-all str (car from+to) (cdr from+to)))
+           (file->string template-path)
+           (list (cons "@NAME@" name)
+                 (cons "@NEEDS_JSPI@" (if jspi-alternative "true" "false"))
+                 (cons "@NEEDS_ISOLATION@" (if needs-isolation? "true" "false"))
+                 (cons "@JSPI_ALTERNATIVE@" (or jspi-alternative "")))))
+  (define parts (string-split page "@SCHEME_JS@"))
+  (unless (= (length parts) 2) (error "bad page template" template-path))
+  (display-to-file (~a (car parts) js (cadr parts)) path :truncate))

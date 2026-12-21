@@ -122,6 +122,25 @@ Online versions of both books can be found at
 %-----------------------------------------------------------------------------
 \section{Functionality Changes}\label{section:functionality}
 
+\subsection{Browser console and foreign functions for Emscripten builds (10.5.0)}
+
+Building for WebAssembly via Emscripten now produces a self-contained
+\scheme{scheme.html} that can be opened directly in a browser, without a
+web server, and that provides an interactive console instead of using
+pop-up prompts for input. The build relies on WebAssembly JavaScript
+Promise Integration (JSPI) by default; use the \scheme{--emasyncify} flag
+to \scheme{configure} to support older browsers.
+
+Emscripten builds for a machine type such as pb32l can use libffi to
+support \scheme{foreign-procedure} and \scheme{foreign-callable} in
+general. For 32-bit pb machine types, 8-byte arguments are now aligned
+as needed by libffi, which means that boot files and compiled code
+from earlier versions must be rebuilt. When configured with
+\scheme{--emdlopen}, an Emscripten build supports
+\scheme{load-shared-object} using Emscripten's dynamic linking. The
+new C library function \scheme{Sforeign_lookup} finds the address of a
+foreign entry point by name.
+
 \subsection{Safe-for-space closures (10.5.0)}
 
 When the new \scheme{enable-safe-for-space-closures} parameter is set

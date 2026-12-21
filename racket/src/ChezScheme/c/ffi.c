@@ -43,6 +43,7 @@ static ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *a
 static void *alloc_for_ffi(alloc_state *alloc, iptr sz);
 static void closure_callback(ffi_cif *cif, void *ret, void **args, void *user_data);
 static void check_prune_callables();
+static ptr *align_arena(ptr *arena, ptr type);
 
 ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_float) {
 
@@ -130,6 +131,9 @@ ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_floa
       int align = 1;
       size_t sz = 0;
       iptr count;
+#ifdef __EMSCRIPTEN__
+      iptr alternatives = 0;
+#endif
       ffi_type *out = alloc_for_ffi(alloc, sizeof(ffi_type));
       ffi_type *elem_out, **elements;
       ffi_cif cif;
@@ -143,6 +147,9 @@ ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_floa
           align = elem_out->alignment;
         if (elem_out->size > sz)
           sz = elem_out->size;
+#ifdef __EMSCRIPTEN__
+        alternatives++;
+#endif
         
         type = Scdr(type);
       }
@@ -160,6 +167,27 @@ ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_floa
       if ((sz % align) != 0) {
         sz += (align - (sz % align));
       }
+
+#ifdef __EMSCRIPTEN__
+      /* The WebAssembly C ABI passes and returns a union with multiple
+         alternatives by reference, while libffi would pass a struct
+         like the one synthesized below directly if it has a single
+         element. Describe the union as a struct with two elements and
+         the union's size and alignment, which libffi passes by
+         reference; libffi uses the size and alignment in that case,
+         and it does not recompute them when they are set. */
+      if (alternatives > 1) {
+        elements = (ffi_type **)alloc_for_ffi(alloc, 3 * sizeof(ffi_type*));
+        elements[0] = &ffi_type_sint8;
+        elements[1] = &ffi_type_sint8;
+        elements[2] = NULL;
+        out->size = sz;
+        out->alignment = align;
+        out->type = FFI_TYPE_STRUCT;
+        out->elements = elements;
+        return out;
+      }
+#endif
 
       /* Synthesize element list */
       count = 0;
@@ -380,6 +408,24 @@ ffi_cif *make_cif(ptr types) {
   return cif;
 }
 
+/* Arguments that take 8 bytes in the arena are 8-byte aligned, which
+   matters only when `ptr`s are 4 bytes. This alignment must be
+   consistent with `do-types/arena` in "pb.ss". It's needed because
+   libffi may access an argument in a way that requires alignment; in
+   particular, libffi for WebAssembly reads the wrong address otherwise. */
+static ptr *align_arena(ptr *arena, ptr type) {
+  if ((sizeof(ptr) < 8) && (((uptr)TO_PTR(arena) & 7) != 0)) {
+    switch (UNFIX(type)) {
+    case ffi_typerep_uint64:
+    case ffi_typerep_sint64:
+    case ffi_typerep_float: /* represented as a double in the arena */
+    case ffi_typerep_double:
+      return arena + 1;
+    }
+  }
+  return arena;
+}
+
 void S_ffi_call(ptr types, ptr proc, ptr *arena) {
   ptr *arena_start = arena;
   ffi_cif *cif = make_cif(types);
@@ -408,6 +454,7 @@ void S_ffi_call(ptr types, ptr proc, ptr *arena) {
   for (i = 0; i < n_args; i++) {
     ptr type = Svector_ref(types, i + ARG_TYPE_START_INDEX);
     if (Sfixnump(type)) {
+      arena = align_arena(arena, type);
       args[i] = arena;
       /* adjust arguments that are not ptr-sized or not encoded as doubles/iptrs */
       switch(UNFIX(type)) {
@@ -573,26 +620,30 @@ void S_ffi_call(ptr types, ptr proc, ptr *arena) {
 ptr S_ffi_closure(ptr types, ptr proc) {
   ffi_cif *cif = make_cif(types);
   ffi_closure *closure;
-  ptr vec;
+  ptr vec, entry;
   void *code;
 
   closure = ffi_closure_alloc(sizeof(ffi_closure), &code);
 
-  if (!Sfixnump(TO_PTR(closure)) || !Sfixnump(TO_PTR(code)))
-    S_error("foreign-callable", "libffi code allocation not sufficiently aligned");
+  if (!Sfixnump(TO_PTR(closure)))
+    S_error("foreign-callable", "libffi closure allocation not sufficiently aligned");
+
+  /* Represent the entry point as an exact integer, because it is not
+     necessarily aligned; for WebAssembly, it's a function-table index */
+  entry = Sunsigned((uptr)TO_PTR(code));
 
   vec = S_vector_in(get_thread_context(), space_immobile_impure, 0, 3);
   S_immobilize_object(vec);
 
   Svector_set(vec, 0, proc);
   Svector_set(vec, 1, types);
-  Svector_set(vec, 2, TO_PTR(code));
+  Svector_set(vec, 2, entry);
   
   ffi_prep_closure_loc(closure, cif, closure_callback, TO_VOIDP(vec), code);
 
   tc_mutex_acquire();
   S_G.foreign_callables = Scons(S_weak_cons(vec, Scons(TO_PTR(closure),
-                                                       TO_PTR(code))),
+                                                       entry)),
                                 S_G.foreign_callables);
   check_prune_callables();
   tc_mutex_release();
@@ -635,6 +686,7 @@ static void closure_callback(UNUSED ffi_cif *cif, void *ret, void **args, void *
   for (i = 0; i < n_args; i++) {
     type = Svector_ref(types, i + ARG_TYPE_START_INDEX);
     if (Sfixnump(type)) {
+      arena = align_arena(arena, type);
       switch(UNFIX(type)) {
       case ffi_typerep_uint8:
         *arena = (ptr)*(U8 *)args[i];
@@ -736,10 +788,12 @@ static void closure_callback(UNUSED ffi_cif *cif, void *ret, void **args, void *
       *(ptr *)ret = *arena_start;
     }
   } else {
-#   ifdef PORTABLE_BYTECODE_BIGENDIAN
     type = Svector_ref(types, RET_TYPE_INDEX);
     if (Sboxp(type)) {
-      /* match promotion as expected by libffi */
+      /* match promotion as expected by libffi, which reads a full
+         `ffi_arg` for a small integer result; that matters for the
+         value's position on a big-endian machine, and it matters for
+         the upper bits with WebAssembly */
       ptr in_type = Sunbox(type);
       if (Sfixnump(in_type)) {
         switch(UNFIX(in_type)) {
@@ -788,7 +842,6 @@ static void closure_callback(UNUSED ffi_cif *cif, void *ret, void **args, void *
         }
       }
     }
-#endif
   }
 
 #ifdef PTHREADS
@@ -806,7 +859,7 @@ ptr Sforeign_callable_code_object(void *addr) {
 
   while (p != Snil) {
     ptr a = Scar(p);
-    if (Scdr(Scdr(a)) == TO_PTR(addr)) {
+    if (Sunsigned_value(Scdr(Scdr(a))) == (uptr)TO_PTR(addr)) {
       result = Scar(a);
       break;
     }

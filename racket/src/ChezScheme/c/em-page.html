@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<!-- Template for "scheme.html" in an Emscripten build. The build replaces
+     the names between at-signs below. Scheme runs in a worker, so the
+     page stays responsive; see "em-console.c" for the other side of the
+     `consoleRead` and `consoleWrite` protocol. -->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>@NAME@</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  #restart { position: fixed; top: 0.5em; right: 0.5em; }
+  #console { padding: 1em; min-height: 100vh; box-sizing: border-box;
+             white-space: pre-wrap; overflow-wrap: anywhere; }
+  #input { font: inherit; color: inherit; background: none; width: 80%;
+           border: 0; outline: 0; padding: 0; resize: none; vertical-align: top; }
+  .input { font-weight: bold; }
+  .notice { color: light-dark(#a22, #f88); }
+</style>
+</head>
+<body>
+<button id="restart" title="Discard all state and start again">Restart</button>
+<div id="console"><span id="output"></span><textarea id="input" rows="1"
+  autofocus spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Scheme input"
+  title="Enter: submit when parentheses balance; Shift-Enter: newline; Ctrl-Enter: submit always; Ctrl-D: end of input"></textarea></div>
+
+<script type="text/plain" id="worker-prefix">
+// Emscripten reuses this script for the workers that implement
+// pthreads, and those must be left alone
+var Module = {};
+if (self.name !== "em-pthread") {
+  const queue = []; // Uint8Arrays, where an empty one is EOF
+  let wake = null;
+  let writeCount = 0, writeDone = null;
+  self.addEventListener("message", (e) => {
+    if (e.data && e.data.input) {
+      queue.push(e.data.input);
+      if (wake) { wake(); wake = null; }
+    } else if (e.data && e.data.ack)
+      writeDone();
+  });
+  Module.consoleRead = async (n, nonblocking) => {
+    if (queue.length === 0) {
+      if (nonblocking) return null;
+      await new Promise((resolve) => { wake = resolve; });
+    }
+    const bytes = queue.shift();
+    if (bytes.length > n) queue.unshift(bytes.subarray(n));
+    return bytes.subarray(0, n);
+  };
+  // Wait for the page to catch up every so many writes, so that a program
+  // that writes endlessly does not make the page unresponsive
+  Module.consoleWrite = (fd, bytes) => {
+    const ack = (++writeCount % 128) === 0;
+    postMessage({ fd, bytes, ack });
+    if (ack) return new Promise((resolve) => { writeDone = resolve; });
+  };
+  // Output that goes through C stdio instead of Scheme ports:
+  Module.print = Module.printErr = (s) => postMessage({ text: s + "\n" });
+  Module.onExit = (status) => postMessage({ exit: status });
+  // Used only if the WebAssembly code is in a separate file:
+  Module.locateFile = (file) => new URL(file, pageURL).href;
+}
+</script>
+<script type="text/plain" id="worker-main">@SCHEME_JS@</script>
+
+<script>
+const byId = (id) => document.getElementById(id);
+const output = byId("output"), input = byId("input");
+const maxOutput = 200000; // characters to keep
+
+// ----- output, batched so that a flood of writes does not lock up the page
+
+let pending = [], retained = 0;
+
+function show(text, className = "") {
+  const last = pending[pending.length - 1];
+  if (last && last.className === className) last.text += text;
+  else pending.push({ text, className });
+  if (last && last.text.length > 2 * maxOutput) last.text = last.text.slice(-maxOutput);
+  if (pending.length === 1 && !last) requestAnimationFrame(flush);
+}
+
+function flush() {
+  for (const { text, className } of pending) {
+    const span = document.createElement("span");
+    span.className = className;
+    span.textContent = text;
+    output.append(span);
+    retained += text.length;
+  }
+  pending = [];
+  while (retained > maxOutput && output.childNodes.length > 1) {
+    retained -= output.firstChild.textContent.length;
+    output.firstChild.remove();
+  }
+  window.scrollTo(0, document.body.scrollHeight);
+}
+
+// ----- worker
+
+const needsJSPI = @NEEDS_JSPI@;
+const needsIsolation = @NEEDS_ISOLATION@; // for shared memory
+let worker = null, workerURL = null;
+
+function start() {
+  if (needsJSPI && !("Suspending" in WebAssembly)) {
+    show("This browser does not support WebAssembly JavaScript Promise Integration (JSPI),\n"
+         + "which is needed to run this build of @NAME@. Use a newer browser,\n"
+         + "@JSPI_ALTERNATIVE@.\n", "notice");
+    input.hidden = true;
+    return;
+  }
+  if (needsIsolation && !self.crossOriginIsolated) {
+    show("This build of @NAME@ uses threads, so this page must be served via HTTPS (or\n"
+         + "from localhost) with the following headers, and not opened as a file:\n"
+         + "  Cross-Origin-Opener-Policy: same-origin\n"
+         + "  Cross-Origin-Embedder-Policy: require-corp\n", "notice");
+    input.hidden = true;
+    return;
+  }
+  // A worker created from a blob needs to be told the page's location
+  const pageURL = `const pageURL = ${JSON.stringify(document.baseURI)};\n`;
+  workerURL ??= URL.createObjectURL(new Blob([pageURL,
+                                              byId("worker-prefix").textContent,
+                                              byId("worker-main").textContent],
+                                             { type: "text/javascript" }));
+  const w = worker = new Worker(workerURL);
+  const decoders = { 1: new TextDecoder(), 2: new TextDecoder() };
+  const stop = (message) => {
+    show(message, "notice");
+    input.hidden = true;
+    w.terminate();
+  };
+  w.onmessage = ({ data }) => {
+    if (w !== worker) return; // stale message from before a restart
+    if (data.bytes) {
+      show(decoders[data.fd].decode(data.bytes, { stream: true }));
+      if (data.ack) w.postMessage({ ack: true });
+    } else if (data.text) show(data.text);
+    else if ("exit" in data) stop(`\n[exited with status ${data.exit}]\n`);
+  };
+  w.onerror = (e) => { if (w === worker) stop(`\n[failed: ${e.message}]\n`); };
+  input.hidden = false;
+  input.focus();
+}
+
+byId("restart").onclick = () => {
+  if (worker) worker.terminate();
+  pending.length = 0;
+  output.textContent = "";
+  retained = 0;
+  start();
+};
+
+// ----- input
+
+const history = [];
+let historyPos = 0;
+
+// Checks whether `s` ends inside parentheses, a string, or a block comment.
+// It's only a heuristic for whether Enter should submit.
+function isIncomplete(s) {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (c === ";") { while (i + 1 < s.length && s[i + 1] !== "\n") i++; }
+    else if (c === "#" && s[i + 1] === "\\") i += 2;
+    else if (c === "#" && s[i + 1] === "|") {
+      let nest = 1;
+      for (i += 2; nest > 0; i++) {
+        if (i >= s.length) return true;
+        if (s[i] === "|" && s[i + 1] === "#") { nest--; i++; }
+        else if (s[i] === "#" && s[i + 1] === "|") { nest++; i++; }
+      }
+      i--;
+    } else if (c === '"' || c === "|") {
+      for (i++; s[i] !== c; i++) {
+        if (i >= s.length) return true;
+        if (s[i] === "\\") i++;
+      }
+    }
+  }
+  return depth > 0;
+}
+
+function resize() {
+  input.style.height = "auto";
+  input.style.height = input.scrollHeight + "px";
+}
+
+function setInput(s) {
+  input.value = s;
+  resize();
+}
+
+function submit() {
+  const s = input.value;
+  show(s + "\n", "input");
+  if (s.trim() !== "" && s !== history[history.length - 1]) history.push(s);
+  historyPos = history.length;
+  setInput("");
+  worker.postMessage({ input: new TextEncoder().encode(s + "\n") });
+}
+
+input.oninput = resize;
+
+input.onkeydown = (e) => {
+  if (e.isComposing) return;
+  const s = input.value;
+  if (e.key === "Enter" && !e.shiftKey && (e.ctrlKey || !isIncomplete(s))) {
+    submit();
+  } else if (e.key === "d" && e.ctrlKey && s === "") {
+    worker.postMessage({ input: new Uint8Array(0) });
+  } else if (e.key === "ArrowUp" && historyPos > 0
+             && !s.slice(0, input.selectionStart).includes("\n")) {
+    setInput(history[--historyPos]);
+  } else if (e.key === "ArrowDown" && historyPos < history.length
+             && !s.slice(input.selectionEnd).includes("\n")) {
+    setInput(history[++historyPos] ?? "");
+  } else
+    return;
+  e.preventDefault();
+};
+
+byId("console").onclick = () => {
+  if (window.getSelection().isCollapsed) input.focus();
+};
+
+start();
+</script>
+</body>
+</html>

@@ -85,7 +85,7 @@
   )
 )
 
-(unless (windows?)
+(unless (or (windows?) (embedded?))
   (mat process-port
     (let ()
       (define make-process-port
@@ -165,6 +165,7 @@
       (error? (register-signal-handler list 14))
       (error? (register-signal-handler 14 14))
       (error? (register-signal-handler list list))
+      (or (embedded?) ; signals would go to a process that runs other things, such as Node
       (let ((x '()))
         (register-signal-handler 14 (lambda (sig) (set! x (cons sig x))))
         ; guard the call to system, since openbsd gets an EINTR error,
@@ -178,7 +179,7 @@
         (let f ((n 1000000))
           (or (equal? x '(14 14 14 14))
               (and (not (= n 0))
-                   (f (- n 1))))))
+                   (f (- n 1)))))))
     )
 )
 
@@ -400,6 +401,7 @@
     )
 )
 
+(unless (embedded?) ; no subprocesses
 (if (windows?)
     (mat nonblocking
       ; verify no windows nonblocking support for binary file ports
@@ -708,7 +710,7 @@
             (close-port from-stdout)
             (close-port from-stderr))))
     )
-)
+))
 
 (unless (or (windows?)
             (not (threaded?)))

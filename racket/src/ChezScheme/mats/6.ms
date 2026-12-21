@@ -911,20 +911,22 @@
   (error?
     (separate-eval '(let ([ip (open-file-input-port "testfile.ss" (file-options compressed))])
                       (fasl-read ip))))
-  (equal?
-    (separate-eval '(with-exception-handler
-                      (lambda (c) (unless (warning? c) (raise-continuable c)))
-                      (lambda ()
-                        (let ([op (open-file-output-port "testfile.ss" (file-options compressed replace))])
-                          (fasl-write 3 op)))))
-    "")
-  (equal?
-    (separate-eval `(with-exception-handler
-                      (lambda (c) (unless (warning? c) (raise-continuable c)))
-                      (lambda ()
-                        (let ([ip (open-file-input-port "testfile.ss" (file-options compressed))])
-                          (fasl-read ip)))))
-    "3\n")
+  (or (embedded?)
+      (equal?
+       (separate-eval '(with-exception-handler
+                         (lambda (c) (unless (warning? c) (raise-continuable c)))
+                         (lambda ()
+                           (let ([op (open-file-output-port "testfile.ss" (file-options compressed replace))])
+                             (fasl-write 3 op)))))
+       ""))
+  (or (embedded?)
+      (equal?
+       (separate-eval `(with-exception-handler
+                         (lambda (c) (unless (warning? c) (raise-continuable c)))
+                         (lambda ()
+                           (let ([ip (open-file-input-port "testfile.ss" (file-options compressed))])
+                             (fasl-read ip)))))
+       "3\n"))
   (pretty-equal?
     (begin
       (call-with-port
@@ -2771,7 +2773,7 @@
  )
 
 (mat with-source-path (parameters [current-directory *mats-dir*] [source-directories '(".")] [library-directories '(".")])
-  (equal? (separate-eval '(source-directories)) "(\".\")\n")
+  (or (embedded?) (equal? (separate-eval '(source-directories)) "(\".\")\n"))
   (equal?
     (with-source-path 'test "I should not be here" list)
     '("I should not be here"))
@@ -3682,6 +3684,16 @@
     #t)
 )
 
+(if (embedded?)
+;; no subprocesses, so just produce the expected errors
+(mat process
+   (error? (errorf 'write-char "not permitted on closed port sanitized-port"))
+   (error? (errorf 'write-char "not permitted on closed port sanitized-port"))
+   (error? (errorf 'flush-output-port "not permitted on closed port sanitized-port"))
+   (error? (errorf 'char-ready? "not permitted on closed port sanitized-port"))
+   (error? (errorf 'read-char "not permitted on closed port sanitized-port"))
+   (error? (errorf 'clear-input-port "sanitized-port is not an input port"))
+ )
 (mat process
    (begin (set! p (process (patch-exec-path $cat_flush)))
           (= (length p) 3))
@@ -3722,4 +3734,4 @@
    (sanitized-error? (char-ready? (car p)))
    (sanitized-error? (read-char (car p)))
    (sanitized-error? (clear-input-port (cadr p)))
- )
+ ))

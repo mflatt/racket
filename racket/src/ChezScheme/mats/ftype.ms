@@ -709,6 +709,8 @@
     (define-syntax ftype-test
       (lambda (x)
         (syntax-case x ()
+          ;; C code can't be compiled and loaded when embedded, such as in Emscripten
+          [(_ testfile (id ftype) ...) (embedded?) #'#t]
           [(_ testfile (id ftype) ...)
            (with-syntax ([((path ...) ...)
                           (let ([id* (datum (id ...))]

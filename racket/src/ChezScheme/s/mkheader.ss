@@ -444,6 +444,7 @@
         (export "int" "Slocked_objectp" "(ptr)")
         (export "void" "Sforeign_symbol" "(const char *, void *)")
         (export "void" "Sregister_symbol" "(const char *, void *)")
+        (export "void *" "Sforeign_lookup" "(const char *)")
   
         (nl) (comment "Support for calls into Scheme")
         (export "ptr" "Scall0" "(ptr)")
@@ -456,7 +457,7 @@
         (constant-case architecture
           [(pb)
            (def "Sforeign_callable_entry_point(x)"
-                "TO_PTR(Svector_ref(x, 2))")
+                "((void (*)(void))TO_VOIDP(Sunsigned_value(Svector_ref(x, 2))))")
            (export "ptr" "Sforeign_callable_code_object" "(void*)")]
           [else
            (comment "Warning: Sforeign_callable_entry_point(x) returns a pointer into x.")
