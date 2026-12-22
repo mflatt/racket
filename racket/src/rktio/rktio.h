@@ -2431,7 +2431,11 @@ typedef void (*dll_close_proc)(void *h);
 
 /**
  * Installs procedures that are tried before native mechanisms,
- * currently only supported for Windows.
+ * currently only supported for Windows. For Emscripten, `dll_open` is
+ * used only to detect that a library is linked into the executable, as
+ * indicated by a non-NULL result, and `dll_find_object` is used only to
+ * find objects in the executable or such a library (in either case
+ * receiving a NULL handle); `dll_close` is not used.
  */
 RKTIO_EXTERN void rktio_set_dll_procs(dll_open_proc dll_open,
    dll_find_object_proc dll_find_object, dll_close_proc dll_close);

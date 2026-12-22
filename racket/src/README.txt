@@ -570,6 +570,140 @@ inheriting the build machine's disposition.
 
 
 ========================================================================
+ Cross-compiling for WebAssembly via Emscripten
+========================================================================
+
+Racket CS (only) can be compiled to WebAssembly to run in Node or a web
+browser. Compiling requires Emscripten, with `emcc` in your PATH, and a
+recent libffi (such as version 3.8.3) as compiled with Emscripten. For
+example, to compile libffi from its source distribution and install to
+[libffi]:
+
+  configure --host=wasm32-unknown-emscripten --prefix=[libffi]
+            --enable-static --disable-shared --disable-docs
+            CC=emcc AR=emar RANLIB=emranlib
+
+Then, in a fresh build directory, configure Racket with (all on one
+line)
+
+  [here]/cs/c/configure --host=wasm32-unknown-emscripten
+                        --enable-racket=auto
+                        CPPFLAGS="-I[libffi]/include"
+                        LDFLAGS="-L[libffi]/lib"
+
+and use `make`. The result is two files in the build directory, each of
+which is self-contained:
+
+ * "racket.js", which runs in Node as `node racket.js <arg> ...`, where
+   each <arg> is the same as for `racket`. The current directory (but
+   no other part of the filesystem) is accessible to Racket at its
+   usual path.
+
+ * "racket.html", which runs a Racket read-eval-print loop when opened
+   directly in a browser; no web server is needed.
+
+The `make install` step only copies those two files to the installation's
+executable directory.
+
+Some things to know about this kind of build:
+
+ * The machine type is `pb32l`, so code runs through a bytecode virtual
+   machine, but core functions are compiled to WebAssembly (unless
+   `--disable-pbchunk` is used). By default, threads at the Chez Scheme
+   level are not supported, so places are not available and futures do
+   not run in parallel; see below for using `--enable-pthread`.
+
+ * The result includes the main collections in compiled form, but
+   without source for the modules, and it does not include any packages.
+   Other files can be included by supplying
+   `EM_LDFLAGS="--embed-file <src>@<dest>"` to `configure`, where <src>
+   is a complete path. A change to the content of <src> is not detected
+   by `make`, so delete "racket.js" to force an update.
+
+ * Without `--enable-pthread`, waiting for input or sleeping relies on
+   WebAssembly JavaScript Promise Integration (JSPI), which requires a
+   recent version of Node or a recent browser.
+
+ * In Node, Ctl-C terminates the process instead of triggering a Racket
+   break exception.
+
+ * Subprocesses and listening for network connections are not supported.
+
+ * By default, shared libraries are not supported, and `(ffi-lib #f)` can
+   access only functions that are registered with `Sforeign_symbol`; see
+   below for using `--enable-emforeign` and `--enable-emdlopen`.
+
+ * Use `--enable-racket=auto`, because a cross build needs a host Racket
+   and Chez Scheme that match the target in not supporting threads.
+
+To support places and parallelism, add `--enable-pthread` when running
+`configure`, and use a libffi that is also compiled with `-pthread` (by
+adding CFLAGS="-O2 -pthread" when configuring libffi). The machine type
+is then `tpb32l`, and there are some differences:
+
+ * The WebAssembly code is in a separate file, "racket.wasm", which must
+   be kept in the same directory as "racket.js" or "racket.html".
+   Keeping it separate makes creating threads much faster. The `make
+   install` step copies "racket.wasm", too.
+
+ * The "racket.html" page must be served via HTTPS (or HTTP from
+   localhost) with the headers
+   `Cross-Origin-Opener-Policy: same-origin` and
+   `Cross-Origin-Embedder-Policy: require-corp`. It cannot be opened
+   directly as a file.
+
+ * JSPI is not needed.
+
+ * A foreign callback can be called only in the OS-level thread where it
+   was created. Calling it in a different OS-level thread is a fatal
+   error, even with `#:async-apply`.
+
+To make additional C functions available by linking them into Racket, add
+`--enable-emforeign=<file>` when running `configure`, where <file> is C
+code that defines `racket_em_init_foreign`. For example, to include a
+library that Racket code accesses with `(ffi-lib "libdemo")`:
+
+  #include "em-foreign.h"
+  #include <demo.h>
+
+  void racket_em_init_foreign(void) {
+    racket_em_builtin_library("libdemo");
+    Sforeign_symbol("demo_start", (void *)demo_start);
+    Sforeign_symbol("demo_stop", (void *)demo_stop);
+  }
+
+Only registered functions are accessible, but they are accessible through
+any declared library, through `(ffi-lib #f)`, and by name through Chez
+Scheme's `foreign-procedure`. Use `CPPFLAGS` for an include path that
+<file> needs, and use `EM_LDFLAGS` for libraries and other object files
+to link, such as `EM_LDFLAGS="-L[demo]/lib -ldemo"`. Supply code that
+uses `EM_JS` as an object file, because the linker does not find `EM_JS`
+functions in a library archive. Libraries must be
+compiled with `-s SUPPORT_LONGJMP=wasm` if they use `setjmp`, and with
+`-pthread` when Racket is configured with `--enable-pthread`. See
+"cs/c/em-foreign.h" for more information.
+
+To support shared libraries, add `--enable-emdlopen` when running
+`configure`. Then, `ffi-lib` can load an Emscripten "side module", and
+`(ffi-lib #f)` can access functions that are exported by the C library
+and other code that is linked into Racket. Compile a side module with
+`emcc -s SIDE_MODULE=1 -o <name>.so`, and also use `-pthread` when
+Racket is configured with `--enable-pthread`. The library must be
+accessible in Emscripten's virtual filesystem, which means that it's in
+the current directory (or a subdirectory) when running in Node, or that
+it's included by using `EM_LDFLAGS` as described above; `ffi-lib` can
+find a library by name alone if it's embedded in "/racket/lib". Using
+`--enable-emdlopen` makes the generated files larger.
+
+Emscripten considers dynamic linking combined with threads experimental.
+Loading a library waits until every OS-level thread has loaded it, and a
+thread that is computing without allocating or otherwise synchronizing
+delays the load until it finishes.
+
+See "cs/c/em-console.c" for information about how waiting is implemented.
+
+
+========================================================================
  Compiling without run-time code generation
 ========================================================================
 
