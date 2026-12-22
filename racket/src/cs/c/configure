@@ -651,6 +651,10 @@ LZ4_LIB
 Z_LIB
 MINGW
 SIGNED_EXE
+EM_FOREIGN
+EM_DLOPEN
+EM_LDFLAGS
+EMSCRIPTEN
 OSX
 SETUP_BOOT_MODE
 CROSS_MODE
@@ -793,6 +797,8 @@ enable_mach
 enable_target
 enable_pb
 enable_pbchunk
+enable_emdlopen
+enable_emforeign
 enable_check
 enable_portable
 enable_natipkg
@@ -1484,6 +1490,8 @@ Optional Features:
   --enable-target=<mach>  cross-build for Chez Scheme machine type <mach>
   --enable-pb             build for platform without native-code backend
   --enable-pbchunk        enable C chunks for pb boot (enabled by default)
+  --enable-emdlopen       support loading shared libraries with Emscripten
+  --enable-emforeign=<file>  register foreign functions via C <file> with Emscripten
   --enable-check          enable extra safety checks for testing
   --enable-portable       prefer portable to host-specific
   --enable-natipkg        use "natipkg" as shared-object convention
@@ -2682,6 +2690,16 @@ if test "${enable_pbchunk+set}" = set; then :
   enableval=$enable_pbchunk;
 fi
 
+# Check whether --enable-emdlopen was given.
+if test "${enable_emdlopen+set}" = set; then :
+  enableval=$enable_emdlopen;
+fi
+
+# Check whether --enable-emforeign was given.
+if test "${enable_emforeign+set}" = set; then :
+  enableval=$enable_emforeign;
+fi
+
 # Check whether --enable-check was given.
 if test "${enable_check+set}" = set; then :
   enableval=$enable_check;
@@ -2969,6 +2987,8 @@ show_explicitly_set "${enable_mach}" "machine type"
 show_explicitly_set "${enable_target}" "cross-build machine type"
 show_explicitly_set "${enable_pb}" "pb machine type"
 show_explicitly_disabled "${enable_pbchunk}" "pbchunk"
+show_explicitly_enabled "${enable_emdlopen}" "Emscripten dynamic linking"
+show_explicitly_set "${enable_emforeign}" "Emscripten foreign-function registration"
 show_explicitly_enabled "${enable_portable}" "portable"
 
 show_explicitly_enabled "${enable_natipkg}" "Adding \"natipkg\" as shared-object convention and library subpath"
@@ -3430,6 +3450,36 @@ COPY_NEW_CFLAGS_TO_CPPFLAGS=no
 
 SCHEME_LIBFFI=no
 PBCHUNK_MODE=plain
+
+EMSCRIPTEN="f"
+EM_DLOPEN="no"
+EM_FOREIGN=""
+
+case "$host_os" in
+  *emscripten*)
+    # Default to the Emscripten toolchain, instead of looking for tools
+    # that are prefixed with the host name
+    if test "${CC}" = "" ; then
+      CC=emcc
+    fi
+    if test "${AR}" = "" ; then
+      AR=emar
+    fi
+    if test "${RANLIB}" = "" ; then
+      RANLIB=emranlib
+    fi
+    # Avoid the "-g" that is normally a default, since it makes the
+    # output much larger
+    if test "${CFLAGS}" = "" ; then
+      CFLAGS="-O2"
+    fi
+    if test "${CC_FOR_BUILD}" = "" ; then
+      CC_FOR_BUILD="cc -O2"
+    fi
+    # We know that output cannot be run directly
+    cross_compiling=yes
+    ;;
+esac
 
 if test "${CC_FOR_BUILD}" = ""; then
   CC_FOR_BUILD='$(CC) -O2'
@@ -4801,6 +4851,38 @@ case "$host_os" in
     MACH_OS=qnx
     use_flag_pthread=no
     ;;
+  *emscripten*)
+    EMSCRIPTEN="t"
+    if test "${enable_emdlopen}" = "yes" ; then
+      EM_DLOPEN="yes"
+    fi
+    case "${enable_emforeign}" in
+      ""|no)
+        ;;
+      /*)
+        EM_FOREIGN="${enable_emforeign}"
+        ;;
+      *)
+        EM_FOREIGN="`pwd`/${enable_emforeign}"
+        ;;
+    esac
+    if test "${EM_FOREIGN}" != "" -a ! -f "${EM_FOREIGN}" ; then
+      echo "configure: file for --enable-emforeign not found: ${EM_FOREIGN}"
+      exit 1
+    fi
+    # WebAssembly is supported only through a pb build
+    if test "${enable_pb}" = "" ; then
+      enable_pb=yes
+    fi
+    enable_pthread_by_default=no
+    # Suspending via JSPI requires WebAssembly-native `longjmp` support,
+    # and the choice must be consistent for all objects
+    PREFLAGS="$PREFLAGS -s SUPPORT_LONGJMP=wasm"
+    skip_curses_check=yes
+    enable_curses=no
+    use_own_zlibs=yes
+    enable_strip=no
+    ;;
   *)
     ;;
 esac
@@ -4866,6 +4948,10 @@ case "$MACH_HOST_CPU" in
   loongarch64*)
     MACH="${thread_prefix}la64${MACH_OS}"
     pb_machine_name="${thread_prefix}pb64l"
+    ;;
+  wasm32)
+    MACH=""
+    pb_machine_name="${thread_prefix}pb32l"
     ;;
 esac
 
@@ -6121,6 +6207,10 @@ $as_echo_n "checking for libffi... " >&6; }
 
   # Try to get flags form pkg-config:
   libffi_config_prog="pkg-config libffi"
+  if test "${EMSCRIPTEN}" = "t" ; then
+    # Don't use flags for the build machine's libffi
+    libffi_config_prog=false
+  fi
   libffi_config_preflags=`$libffi_config_prog --cflags-only-I  2> /dev/null`
   if test "$?" = 0 ; then
     libffi_config_cflags=`$libffi_config_prog --cflags-only-other  2> /dev/null`
@@ -6377,6 +6467,10 @@ done
 
 
 RKTIO_CONFIGURE_ARGS="${keep_configure_args} ${SUB_CONFIGURE_EXTRAS}"
+
+
+
+
 
 
 

@@ -27,6 +27,8 @@ AC_ARG_ENABLE(mach,       [  --enable-mach=<mach>    use Chez Scheme machine typ
 AC_ARG_ENABLE(target,     [  --enable-target=<mach>  cross-build for Chez Scheme machine type <mach>])
 AC_ARG_ENABLE(pb,         [  --enable-pb             build for platform without native-code backend])
 AC_ARG_ENABLE(pbchunk,    [  --enable-pbchunk        enable C chunks for pb boot (enabled by default)])
+AC_ARG_ENABLE(emdlopen,   [  --enable-emdlopen       support loading shared libraries with Emscripten])
+AC_ARG_ENABLE(emforeign,  [  --enable-emforeign=<file>  register foreign functions via C <file> with Emscripten])
 AC_ARG_ENABLE(check,      [  --enable-check          enable extra safety checks for testing])
 m4_include(../ac/portable_arg.m4)
 m4_include(../ac/natipkg_arg.m4)
@@ -89,6 +91,8 @@ show_explicitly_set "${enable_mach}" "machine type"
 show_explicitly_set "${enable_target}" "cross-build machine type"
 show_explicitly_set "${enable_pb}" "pb machine type"
 show_explicitly_disabled "${enable_pbchunk}" "pbchunk"
+show_explicitly_enabled "${enable_emdlopen}" "Emscripten dynamic linking"
+show_explicitly_set "${enable_emforeign}" "Emscripten foreign-function registration"
 m4_include(../ac/portable_show.m4)
 m4_include(../ac/natipkg_show.m4)
 show_explicitly_enabled "${enable_libz}" "Installed libz"
@@ -188,6 +192,36 @@ COPY_NEW_CFLAGS_TO_CPPFLAGS=no
 
 SCHEME_LIBFFI=no
 PBCHUNK_MODE=plain
+
+EMSCRIPTEN="f"
+EM_DLOPEN="no"
+EM_FOREIGN=""
+
+case "$host_os" in
+  *emscripten*)
+    # Default to the Emscripten toolchain, instead of looking for tools
+    # that are prefixed with the host name
+    if test "${CC}" = "" ; then
+      CC=emcc
+    fi
+    if test "${AR}" = "" ; then
+      AR=emar
+    fi
+    if test "${RANLIB}" = "" ; then
+      RANLIB=emranlib
+    fi
+    # Avoid the "-g" that is normally a default, since it makes the
+    # output much larger
+    if test "${CFLAGS}" = "" ; then
+      CFLAGS="-O2"
+    fi
+    if test "${CC_FOR_BUILD}" = "" ; then
+      CC_FOR_BUILD="cc -O2"
+    fi
+    # We know that output cannot be run directly
+    cross_compiling=yes
+    ;;
+esac
 
 if test "${CC_FOR_BUILD}" = ""; then
   CC_FOR_BUILD='$(CC) -O2'
@@ -376,6 +410,38 @@ case "$host_os" in
     MACH_OS=qnx
     use_flag_pthread=no
     ;;
+  *emscripten*)
+    EMSCRIPTEN="t"
+    if test "${enable_emdlopen}" = "yes" ; then
+      EM_DLOPEN="yes"
+    fi
+    case "${enable_emforeign}" in
+      ""|no)
+        ;;
+      /*)
+        EM_FOREIGN="${enable_emforeign}"
+        ;;
+      *)
+        EM_FOREIGN="`pwd`/${enable_emforeign}"
+        ;;
+    esac
+    if test "${EM_FOREIGN}" != "" -a ! -f "${EM_FOREIGN}" ; then
+      echo "configure: file for --enable-emforeign not found: ${EM_FOREIGN}"
+      exit 1
+    fi
+    # WebAssembly is supported only through a pb build
+    if test "${enable_pb}" = "" ; then
+      enable_pb=yes
+    fi
+    enable_pthread_by_default=no
+    # Suspending via JSPI requires WebAssembly-native `longjmp` support,
+    # and the choice must be consistent for all objects
+    PREFLAGS="$PREFLAGS -s SUPPORT_LONGJMP=wasm"
+    skip_curses_check=yes
+    enable_curses=no
+    use_own_zlibs=yes
+    enable_strip=no
+    ;;
   *)
     ;;
 esac
@@ -441,6 +507,10 @@ case "$MACH_HOST_CPU" in
   loongarch64*)
     MACH="${thread_prefix}la64${MACH_OS}"
     pb_machine_name="${thread_prefix}pb64l"
+    ;;
+  wasm32)
+    MACH=""
+    pb_machine_name="${thread_prefix}pb32l"
     ;;
 esac
 
@@ -928,6 +998,10 @@ AC_SUBST(KERNEL_TARGET_MACH)
 AC_SUBST(CROSS_MODE)
 AC_SUBST(SETUP_BOOT_MODE)
 AC_SUBST(OSX)
+AC_SUBST(EMSCRIPTEN)
+AC_SUBST(EM_LDFLAGS)
+AC_SUBST(EM_DLOPEN)
+AC_SUBST(EM_FOREIGN)
 AC_SUBST(SIGNED_EXE)
 AC_SUBST(MINGW)
 AC_SUBST(Z_LIB)

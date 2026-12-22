@@ -4,6 +4,10 @@ if test "${enable_libffi}" = "yes" ; then
 
   # Try to get flags form pkg-config:
   libffi_config_prog="pkg-config libffi"
+  if test "${EMSCRIPTEN}" = "t" ; then
+    # Don't use flags for the build machine's libffi
+    libffi_config_prog=false
+  fi
   libffi_config_preflags=`$libffi_config_prog --cflags-only-I  2> /dev/null`
   if test "$?" = 0 ; then
     libffi_config_cflags=`$libffi_config_prog --cflags-only-other  2> /dev/null`

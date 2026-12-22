@@ -126,6 +126,9 @@ case "$host_os" in
   nto-qnx*)
     use_flag_pthread=no
     ;;
+  *emscripten*)
+    try_poll_syscall=yes
+    ;;
   *)
     ;;
 esac

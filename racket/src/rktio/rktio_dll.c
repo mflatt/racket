@@ -2,6 +2,10 @@
 #include "rktio_private.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef __EMSCRIPTEN__
+# include <errno.h>
+# include <unistd.h>
+#endif
 #ifdef RKTIO_SYSTEM_WINDOWS
 # include "psapi.h"
 #endif
@@ -38,6 +42,14 @@ static int is_abs_path(const char *name) {
       return 1;
   return 0;
 }
+#endif
+
+#ifdef __EMSCRIPTEN__
+/* Recognizes libraries that are linked into the executable */
+static dll_open_proc open_builtin_hook;
+/* When set, tried before `dlsym` for the executable, because `dlopen`
+   and `dlsym` work only when linking with `-s MAIN_MODULE` */
+static dll_find_object_proc find_object_hook;
 #endif
 
 struct rktio_dll_t {
@@ -92,6 +104,25 @@ rktio_dll_t *rktio_dll_open(rktio_t *rktio, rktio_const_string_t name, rktio_boo
 #ifdef RKTIO_SYSTEM_UNIX
 # if defined(__CYGWIN32__) || defined(__ANDROID__)
   if (!name) { handle = RTLD_DEFAULT; null_ok = 1; } else
+# endif
+# ifdef __EMSCRIPTEN__
+  if (name
+      ? (open_builtin_hook && open_builtin_hook(name, as_global))
+      : (find_object_hook != NULL)) {
+    /* a NULL handle refers to the executable */
+    handle = NULL;
+    null_ok = 1;
+  } else
+  if (name && (access(name, R_OK) != 0)) {
+    /* `dlopen` can fall back to fetching a file that is not in the
+       virtual filesystem, and that fetch fails with a JavaScript
+       exception instead of returning NULL */
+    if (rktio->dll_error)
+      free(rktio->dll_error);
+    rktio->dll_error = strdup(strerror(errno));
+    set_racket_error(RKTIO_ERROR_DLL);
+    return NULL;
+  } else
 # endif
     handle = dlopen(name, RTLD_NOW | (as_global ? RTLD_GLOBAL : RTLD_LOCAL));
 
@@ -163,7 +194,12 @@ rktio_ok_t rktio_dll_close(rktio_t *rktio, rktio_dll_t *dll)
 
   if (!dll->refcount) {
 #ifdef RKTIO_SYSTEM_UNIX
-    if (dlclose(dll->handle)) {
+    if (
+# ifdef __EMSCRIPTEN__
+        /* no handle for a library that is linked into the executable */
+        dll->handle &&
+# endif
+        dlclose(dll->handle)) {
       ok = 0;
       get_dl_error(rktio);
     }
@@ -250,7 +286,11 @@ void *rktio_dll_find_object(rktio_t *rktio, rktio_dll_t *dll, rktio_const_string
     return obj->address;
 
 #ifdef RKTIO_SYSTEM_UNIX
-  address = dlsym(dll->handle, name);
+# ifdef __EMSCRIPTEN__
+  address = ((dll->handle || !find_object_hook) ? NULL : find_object_hook(NULL, name));
+  if (!address)
+# endif
+    address = dlsym(dll->handle, name);
 
 # ifdef __ANDROID__
   if (address && (dll->handle == RTLD_DEFAULT)) {
@@ -383,6 +423,10 @@ void rktio_set_dll_procs(dll_open_proc dll_open,
   LoadLibraryHook = dll_open;
   GetProcAddressHook = dll_find_object;
   FreeLibraryHook = dll_close;
+#endif
+#ifdef __EMSCRIPTEN__
+  open_builtin_hook = dll_open;
+  find_object_hook = dll_find_object;
 #endif
 }
 
