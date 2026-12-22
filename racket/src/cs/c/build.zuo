@@ -8,6 +8,8 @@
                   [targets-at starter-targets-at])
          (only-in "../main.zuo"
                   [targets-at cs-targets-at])
+         (only-in "../../ChezScheme/c/lib.zuo"
+                  write-em-page)
          "scheme-version.zuo")
 
 (provide-targets targets-at)
@@ -32,6 +34,8 @@
   (define msvc? (eq? 'windows (hash-ref (runtime-env) 'toolchain-type)))
   (define on-windows? (eq? 'windows (system-type)))
 
+  (define emscripten? (equal? (lookup 'EMSCRIPTEN) "t"))
+
   (define CS "ChezScheme")
 
   (define pbchunk? (equal? (lookup 'PBCHUNK_MODE) "pbchunk"))
@@ -54,6 +58,13 @@
   (define boot-files (list petite-chunked.boot scheme-chunked.boot racket-chunked.boot))
 
   (define cross? (equal? (lookup 'CROSS_MODE) "cross"))
+
+  ;; The host and target must agree on whether threads are supported,
+  ;; because the Racket layers use `(threaded?)` at compile time
+  (define host-configure-args
+    (if (glob-match? "t*" m)
+        '()
+        '("--disable-pthread")))
 
   (define scheme.exe+args
     (cond
@@ -113,6 +124,7 @@
                'LZ4Lib (lookup 'LZ4_LIB)
                'disablex11 "yes"
                'enablelibffi (lookup 'SCHEME_LIBFFI "no")
+               'emDlopen (lookup 'EM_DLOPEN "no")
                'disablecurses (lookup 'DISABLE_CURSES "no")
                'disableiconv (lookup 'DISABLE_ICONV "no")
                'exePostStep (lookup 'POST_LINKER)))
@@ -130,6 +142,67 @@
                'linkAs "exe"
                'kernelLibName "kernel"
                'STRIP (lookup 'STRIP_DEBUG "strip")))
+
+  ;; For Emscripten, there's no separate executable, and everything is
+  ;; linked into self-contained ".js" and ".html" files --- except that
+  ;; WebAssembly code is in a separate ".wasm" when threads are enabled,
+  ;; because each thread's worker has to load the ".js" content
+  (define racket.js (at-dir "racket.js"))
+  (define racket.wasm (at-dir "racket.wasm"))
+  (define racket.html (at-dir "racket.html"))
+  (define em-dir (at-dir "em"))
+  (define em-manifest (at-dir "em-content.txt"))
+  (define em-console.c (at-source "em-console.c"))
+  (define em-main.c (at-source "em-main.c"))
+  ;; Optional file to register functions, see "em-foreign.h":
+  (define em-foreign.c (let ([path (lookup 'EM_FOREIGN "")])
+                         (and (not (equal? path "")) path)))
+  (define em-foreign.o (at-dir "em-foreign.o"))
+  (define em-objs (append (list (at-dir "em-main.o")
+                                (at-dir "em-console.o"))
+                          (if em-foreign.c (list em-foreign.o) '())))
+  (define em-page (at-source "../../ChezScheme/c/em-page.html"))
+  (define em-pre-jss (list (at-source "../../ChezScheme/c/em-node.js")
+                           (at-source "em-host.js")))
+  ;; With threads, Racket's main thread runs in a worker that can block,
+  ;; so there's no need to suspend via JSPI:
+  (define em-threads? (and (glob-match? "t*" m) #t))
+  (define em-dlopen? (equal? (lookup 'EM_DLOPEN) "yes"))
+  (define em-js-libs (append
+                      (if em-dlopen? (list (at-source "em-dlopen.js")) '())
+                      (if em-threads? (list (at-source "em-table.js")) '())))
+  ;; Functions that are intercepted by "em-console.c":
+  (define em-wrapped (append '("read" "write" "poll" "isatty")
+                             (if em-threads? '() '("rktio_poll_os_signal"))))
+
+  (define em-link-flags
+    (build-shell "-s EXIT_RUNTIME=1"
+                 ;; `INITIAL_HEAP` is in addition to space for embedded files:
+                 ;; (but it's not supported with threads)
+                 (if em-threads?
+                     "-s INITIAL_MEMORY=192MB"
+                     "-s INITIAL_HEAP=64MB")
+                 "-s ALLOW_MEMORY_GROWTH=1 -s MAXIMUM_MEMORY=4GB"
+                 "-s STACK_SIZE=1MB"
+                 (if em-threads?
+                     "-pthread -s PROXY_TO_PTHREAD=1 -s DEFAULT_PTHREAD_STACK_SIZE=1MB"
+                     "-s JSPI=1")
+                 (if em-threads? "" "-s SINGLE_FILE=1")
+                 ;; Support for `dlopen`, where the main module exports all symbols:
+                 (if em-dlopen? "-s MAIN_MODULE=1" "")
+                 ;; Reserves table slots for libffi callbacks, see "em-table.js":
+                 (if em-threads? "-s TABLE_BASE=16384" "")
+                 (string-join (map (lambda (js) (build-shell "--js-library" (string->shell js))) em-js-libs))
+                 ;; libffi closures are added to the function table, and libffi's
+                 ;; JavaScript code uses these functions without declaring them:
+                 "-s ALLOW_TABLE_GROWTH=1"
+                 "-s EXPORTED_FUNCTIONS=_main,_malloc,_free"
+                 "-s EXPORTED_RUNTIME_METHODS=stackSave,stackAlloc,stackRestore"
+                 "-lnodefs.js"
+                 (string-join (map (lambda (name) (~a "-Wl,--wrap=" name)) em-wrapped))
+                 (string-join (map (lambda (js) (build-shell "--pre-js" (string->shell js))) em-pre-jss))
+                 "--embed-file" (string->shell (~a (build-path em-dir "racket") "@/racket"))
+                 (lookup 'EM_LDFLAGS)))
 
   (define starter-targets (starter-targets-at at-dir config windows?))
   (define MzStart.exe (at-dir "MzStart.exe"))
@@ -367,14 +440,19 @@
   (define install-files-to-check
     (call-with-dest-racket
      (lambda (bindir dest-racket)
-       (cons dest-racket
+       (cons (if emscripten? (~a dest-racket ".js") dest-racket)
              (append
               (cond
+                [emscripten? (cons (~a dest-racket ".html")
+                                   (if em-threads?
+                                       (list (build-path bindir "racket.wasm"))
+                                       '()))]
                 [mac-fw? (list (build-path (shell-subst (lookup 'FRAMEWORK_INSTALL_DIR) config)
                                            framework-dir
                                            "Racket"))]
                 [else '()])
               (cond
+                [emscripten? '()]
                 [xpatch? (list* (at-source "cross-serve.ss")
                                 (at-source "mk-cross-serve.ss")
                                 (at-source "../expander/env.ss")
@@ -408,8 +486,9 @@
      `([:target build ()
                 ,(lambda (token)
                    (build/dep (find-target "build-racketcs" the-targets) token)
-                   (build/dep (find-target gracketcs the-targets) token)
-                   (build/dep (find-target "starter" starter-targets) token)
+                   (unless emscripten?
+                     (build/dep (find-target gracketcs the-targets) token)
+                     (build/dep (find-target "starter" starter-targets) token))
                    (when (and mac? (not mac-fw?))
                      (build/dep (find-target framework the-targets) token)))
                 :recur]
@@ -430,6 +509,7 @@
                         (define host-targets-at
                           (configured-targets-at (hash
                                                   'configure (at-source "configure")
+                                                  'configure-args host-configure-args
                                                   'inputs (list (at-source "Makefile.in"))
                                                   'outputs (list (at-dir "local/cs/c/Makefile"))
                                                   'vars (hash))))
@@ -440,6 +520,7 @@
                         (define host-targets-at
                           (configured-targets-at (hash
                                                   'configure (at-source "configure")
+                                                  'configure-args host-configure-args
                                                   'inputs (list (at-source "Makefile.in"))
                                                   'outputs (list (at-dir "local/cs/c/Makefile"))
                                                   'vars (hash 'BOOTFILE_RACKET (lookup 'RACKET)))))
@@ -448,8 +529,63 @@
                    (build/dep (find-target "scheme" the-targets) token)
                    (unless cross?
                      (build/dep (find-target racket.boot the-targets) token))
-                   (build/dep (find-target racketcs the-targets) token))
+                   (cond
+                     [emscripten?
+                      (build/dep (find-target "em-content" the-targets) token)
+                      (build/dep (find-target racket.html the-targets) token)]
+                     [else
+                      (build/dep (find-target racketcs the-targets) token)]))
                 :recur]
+
+       ,@(if emscripten?
+             `([:target em-content (,petite-v.boot ,scheme-v.boot ,racket-v.boot)
+                        ,(lambda (token)
+                           (create-em-content))]
+               [:target ,racket.html (,racket.js
+                                      ,em-page
+                                      ,(at-source "../../ChezScheme/c/lib.zuo"))
+                        ,(lambda (path token)
+                           (write-em-page path em-page racket.js
+                                          "Racket"
+                                          (and (not em-threads?)
+                                               "such as a current version of Chrome or Edge")
+                                          em-threads?))]
+               [:target ,(if em-threads? (list racket.js racket.wasm) racket.js)
+                                   (,@em-objs
+                                    ,@boot-objs
+                                    ,@em-pre-jss
+                                    ,@em-js-libs
+                                    ;; relink if configuration changes:
+                                    ,(input-data-target 'em-link-flags (list em-link-flags em-foreign.c))
+                                    ;; represents content in `em-dir`:
+                                    ,em-manifest)
+                        ,(lambda (path token)
+                           (c-link path
+                                   (append em-objs
+                                           (map target->path boot-objs))
+                                   (config-merge (adjust-linking-config config)
+                                                 'LDFLAGS
+                                                 em-link-flags)))]
+               [:target ,(at-dir "em-main.o") (,em-main.c ,(at-source "boot.h"))
+                        ,(lambda (path token)
+                           (c-compile path em-main.c (config-include config (at-source "."))))]
+               [:target ,(at-dir "em-console.o") (,em-console.c ,rktio_config.h)
+                        ,(lambda (path token)
+                           (c-compile path em-console.c (config-include config
+                                                                        (at-source "../../rktio")
+                                                                        rktio-dir)))]
+               ,@(if em-foreign.c
+                     `([:target ,em-foreign.o (,em-foreign.c ,(at-source "em-foreign.h"))
+                                ,(lambda (path token)
+                                   (c-compile path em-foreign.c
+                                              (config-merge (config-include config
+                                                                            (at-dir CS m "boot" m)
+                                                                            (at-source "."))
+                                                            'CFLAGS
+                                                            ;; needed to refer to `EM_JS` functions
+                                                            (if em-dlopen? "-fPIC" ""))))])
+                     '()))
+             '())
 
        ,(if windows?
             `[:target (,racketcs ,gracketcs ,libracketcsxxxxxxx.dll)
@@ -676,6 +812,7 @@
                          ,(at-source "../../ChezScheme/c/self-exe.c")
                          ,(at-source "path_replace.inc")
                          ,(at-source "boot.h")
+                         ,@(if emscripten? (list (at-source "em-foreign.h")) '())
                          ,rktio_config.h)
                 ,(lambda (boot.o token)
                    (c-compile boot.o
@@ -721,7 +858,12 @@
                                                                       (adjust-linking-config config)))
                                                                     'm m
                                                                     'relativeBootFiles "yes"))))
-                   (build (find-target (if cross? "kernel" "build") m-targets) token)
+                   (build (find-target (cond
+                                         [emscripten? "kernel-lib"]
+                                         [cross? "kernel"]
+                                         [else "build"])
+                                       m-targets)
+                          token)
                    (unless cross?
                      (build (find-target check-bootstrap-same-stamp the-targets)
                             token)))]
@@ -905,7 +1047,130 @@
   
        [:db-dir ,(at-dir "compiled")])))
 
-  (define (install token) ; if token is not #f, registers dependencies
+  ;; For an Emscripten build, gathers everything that will be embedded
+  ;; as a filesystem. Collections (and any packages) are compiled in
+  ;; much the same way as for installing other cross builds, but
+  ;; without writing outside of the build directory.
+  (define (create-em-content)
+    (define (em-path . elems) (path->complete-path (apply build-path (cons em-dir elems))))
+    (define etc-dir (em-path "etc"))
+    (define collects-dir (path->complete-path (at-source "../../../collects")))
+    (for-each (lambda (name) (mkdir-p (em-path name)))
+              '("etc" "lib" "share" "compiled-host" "compiled"))
+    (display-to-file (~a "#hash("
+                         (apply ~a
+                                (map (lambda (p)
+                                       (~a "(" (car p) " . " (~s (apply em-path (cdr p))) ")"))
+                                     '(("lib-dir" "lib")
+                                       ("dll-dir" "lib")
+                                       ("bin-dir" "bin")
+                                       ("gui-bin-dir" "bin")
+                                       ("apps-dir" "apps")
+                                       ("man-dir" "man")
+                                       ("include-dir" "include")
+                                       ("doc-dir" "doc")
+                                       ("share-dir" "share")
+                                       ("info-domain-root" "share")
+                                       ("links-file" "share" "links.rktd")
+                                       ("pkgs-dir" "share" "pkgs"))))
+                         ")\n")
+                     (build-path etc-dir "config.rktd")
+                     :truncate)
+    (generate-system.rktd (em-path "lib"))
+    (generate-cross-server)
+    (run-raco-setup (hash-set* config
+                               'DESTDIR ""
+                               'collectsdir collects-dir
+                               'configdir etc-dir
+                               'PLT_SETUP_OPTIONS (build-shell
+                                                   (hash-ref (sequential-setup-if-needed config)
+                                                             'PLT_SETUP_OPTIONS
+                                                             "")
+                                                   "--no-docs"
+                                                   "--no-launcher"
+                                                   "--no-foreign-libs"
+                                                   "--no-install"
+                                                   "--no-post-install"
+                                                   "--no-pkg-deps"))
+                    #f
+                    (hash-ref (config-bootstrap-racket) 'racket)
+                    (list "-MCR" (~a (em-path "compiled-host") ":" (em-path "compiled"))
+                          "--cross-compiler" m (at-dir ".")))
+    (bootstrap-racket (at-source "em-content.rkt")
+                      "--collects" collects-dir
+                      "--share" (em-path "share")
+                      "--compiled" (em-path "compiled")
+                      "++boot" petite-v.boot "petite.boot"
+                      "++boot" scheme-v.boot "scheme.boot"
+                      "++boot" racket-v.boot "racket.boot"
+                      (em-path "racket")
+                      em-manifest))
+
+  (define (generate-system.rktd dir)
+    (install-racket (at-source "gen-system.rkt")
+                    (build-path dir (~a (cs-suffix "system") ".rktd"))
+                    m (lookup 'KERNEL_TARGET_MACH m)
+                    (lookup 'CROSS_COMPILE_TARGET_KIND "machine")
+                    (at-source ".")
+                    (lookup 'PLT_CS_SLSP_SUFFIX)
+                    (if mac? "macosx" "other")))
+
+  ;; Creates files that `--cross-compiler` needs. These two files don't
+  ;; get installed anywhere, because they're not part of a
+  ;; distribution, but a distro build expects them to be created in the
+  ;; directory where Racket was cross-built
+  (define (generate-cross-server)
+    (define compile-xpatch (at-dir (~a "compile-xpatch." m)))
+    (define library-xpatch (at-dir (~a "library-xpatch." m)))
+    (scheme/options (hash 'dir (at-dir "."))
+                    (list "--script"
+                          (find-relative-path (at-dir ".") (at-source "mk-cross-serve.ss"))
+                          (find-relative-path (at-dir ".") (at-source "."))
+                          "cross-serve.ss"
+                          (find-relative-path (at-dir ".") (at-source "../expander/env.ss"))))
+    (display-to-file (~a (file->string (at-dir "cross-serve.so"))
+                         (file->string xpatch))
+                     compile-xpatch
+                     :truncate)
+    (display-to-file (apply ~a
+                            (map (lambda (name)
+                                   (file->string (at-dir (~a name "." host-m))))
+                                 library-xpatch-names))
+                     library-xpatch
+                     :truncate))
+
+  (define (install token)
+    (if emscripten?
+        (install-em token)
+        (install-native token)))
+
+  (define (install-em token)
+    (check-destdir config)
+    (call-with-dest-racket
+     (lambda (bindir dest-racket)
+       (mkdir-p bindir)
+       (for-each (lambda (src+dest)
+                   (define src (car src+dest))
+                   (when token (build/dep src token))
+                   (cp src (cdr src+dest)))
+                 (append
+                  (list (cons racket.js (~a dest-racket ".js"))
+                        (cons racket.html (~a dest-racket ".html")))
+                  (if em-threads?
+                      ;; name is hardwired in the ".js" file
+                      (list (cons racket.wasm (build-path bindir "racket.wasm")))
+                      '()))))))
+
+  ;; When the host Racket doesn't have threads (and so no places), a
+  ;; parallel setup would use subprocesses, and those are not started
+  ;; with the `--cross-compiler` configuration
+  (define (sequential-setup-if-needed config)
+    (if (and cross? (not (glob-match? "t*" host-m)))
+        (hash-set config 'PLT_SETUP_OPTIONS (build-shell (hash-ref config 'PLT_SETUP_OPTIONS "")
+                                                         "-j 1"))
+        config))
+
+  (define (install-native token) ; if token is not #f, registers dependencies
     (check-destdir config)
     (call-with-dest-racket
      (lambda (bindir dest-racket)
@@ -981,13 +1246,7 @@
           (set-collects-path dest-starter collects-path config-path)
           (restore-signature dest-starter)])
 
-       (install-racket (at-source "gen-system.rkt")
-                       (build-path libpltdir (~a (cs-suffix "system") ".rktd"))
-                       m (lookup 'KERNEL_TARGET_MACH m)
-                       (lookup 'CROSS_COMPILE_TARGET_KIND "machine")
-                       (at-source ".")
-                       (lookup 'PLT_CS_SLSP_SUFFIX)
-                       (if mac? "macosx" "other"))
+       (generate-system.rktd libpltdir)
        
        (icp* (at-source "api.h") (build-path includepltdir "racketcs.h"))
        (icp* (at-source "boot.h") (build-path includepltdir "racketcsboot.h"))
@@ -1104,31 +1363,16 @@
                  (list "petite.boot" "scheme.boot" "racket.boot")))])
 
        (when xpatch?
-         ;; These two files don't get installed anywhere, because they're
-         ;; not part of a distribution, but a distro build expects them
-         ;; to be created in the directory where Racket was cross-built
-         (define compile-xpatch (at-dir (~a "compile-xpatch." m)))
-         (define library-xpatch (at-dir (~a "library-xpatch." m)))
-         (scheme/options (hash 'dir (at-dir "."))
-                         (list "--script"
-                               (find-relative-path (at-dir ".") (at-source "mk-cross-serve.ss"))
-                               (find-relative-path (at-dir ".") (at-source "."))
-                               "cross-serve.ss"
-                               (find-relative-path (at-dir ".") (at-source "../expander/env.ss"))))
-         (display-to-file (~a (file->string (at-dir "cross-serve.so"))
-                              (file->string xpatch))
-                          compile-xpatch
-                          :truncate)
-         (display-to-file (apply ~a
-                                 (map (lambda (name)
-                                        (file->string (at-dir (~a name "." host-m))))
-                                      library-xpatch-names))
-                          library-xpatch
-                          :truncate))
+         (generate-cross-server))
 
        (install-license-files sharepltdir))))
 
   (define (setup)
+    ;; For Emscripten, setup is part of the build step
+    (unless emscripten?
+      (setup-native)))
+
+  (define (setup-native)
     (call-with-dest-racket
      (lambda (bindir dest-racket)
        (define copytree-racket (and cross? (hash-ref (config-bootstrap-racket) 'racket)))
@@ -1136,7 +1380,7 @@
                                    (hash-set config 'copytree-prepared-setup-files #t)
                                    config))
        (maybe-copytree copytree-config dest-racket copytree-racket at-dir)
-       (run-raco-setup config dest-racket copytree-racket
+       (run-raco-setup (sequential-setup-if-needed config) dest-racket copytree-racket
                        ;; this can be redundant if it's also supplied via `SETUP_MACHINE_FLAGS`,
                        ;; but redundant should be ok:
                        (list "-MCR" (~a (path->complete-path (at-dir "compiled")) ":")

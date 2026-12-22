@@ -30,7 +30,10 @@ typedef struct racket_boot_arguments_t {
      `(find-system-path ...)`: */
   const char *exec_file;  /* REQUIRED; usually the original argv[0] */
   const char *run_file;   /* can be NULL to mean the same as `exec_file` */
-  const char *collects_dir;   /* can be NULL or "" to disable collection path */
+  const char *collects_dir;   /* can be NULL or "" to disable collection path; otherwise,
+                                 a sequence of NUL-terminated paths that is ended by an
+                                 empty string, so a single path must be followed by two
+                                 NULs, as in "/path/to/collects\0" as a C literal */
   const char *config_dir; /* use NULL or "etc" if you don't care */
   /* wchar_t * */void *dll_dir; /* can be NULL for default */
   const char *k_file;     /* for -k; can be NULL for the same as `exec_file` */

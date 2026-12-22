@@ -113,6 +113,14 @@ INSTALL_LIBS_ENABLE = @INSTALL_LIBS_ENABLE@
 
 # Whether building for Mac OS ("t" or "f")
 OSX=@OSX@
+# Whether building for WebAssembly via Emscripten ("t" or "f")
+EMSCRIPTEN=@EMSCRIPTEN@
+# Extra flags for only the final link in an Emscripten build:
+EM_LDFLAGS=@EM_LDFLAGS@
+# Support `dlopen` in an Emscripten build?
+EM_DLOPEN=@EM_DLOPEN@
+# C file that registers foreign functions in an Emscripten build, if any:
+EM_FOREIGN=@EM_FOREIGN@
 # Link executable to framework ("fw") or everything in the
 # executable ("static")
 MACLIBRKT_LINK_MODE = @MACLIBRKT_LINK_MODE@

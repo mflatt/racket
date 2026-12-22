@@ -372,7 +372,7 @@ rktio_date_t *rktio_seconds_to_date(rktio_t *rktio, rktio_timestamp_t seconds, i
   struct tm localTime;
 #endif
   CHECK_TIME_T now;
-  char *tzn;
+  const char *tzn;
   rktio_date_t *result;
 
   if ((((intptr_t)(now = (CHECK_TIME_T)seconds)) == seconds)

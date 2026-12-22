@@ -136,11 +136,55 @@ static void ee_write_chars(wchar_t *str, uptr len) {
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+# include "em-foreign.h"
+
+/* Replaced by a definition in the file for `--enable-emforeign`, if any */
+__attribute__((weak)) void racket_em_init_foreign(void) { }
+
+static const char **builtin_libs = NULL;
+static int builtin_libs_count = 0;
+
+void racket_em_builtin_library(const char *name)
+{
+  builtin_libs = realloc(builtin_libs, (builtin_libs_count + 1) * sizeof(char *));
+  builtin_libs[builtin_libs_count++] = name;
+}
+
+/* Non-NULL result means that the library is linked into the executable */
+static void *find_builtin_library(rktio_const_string_t name, rktio_bool_t as_global)
+{
+  int i;
+
+  for (i = 0; i < builtin_libs_count; i++) {
+    size_t len = strlen(builtin_libs[i]);
+    if (!strncmp(name, builtin_libs[i], len)) {
+      const char *suffix = name + len;
+      if (!suffix[0]
+          || (!strncmp(suffix, ".so", 3) && (!suffix[3] || (suffix[3] == '.'))))
+        return (void *)builtin_libs[i];
+    }
+  }
+
+  return NULL;
+}
+
+/* Functions in the executable are not generally accessible by name, so
+   make `(ffi-lib #f)` find ones that are registered */
+static void *find_registered_object(void *h, rktio_const_string_t name)
+{
+  return Sforeign_lookup(name);
+}
+#endif
+
 static void init_foreign(void)
 {
 # include "rktio.inc"
 #ifdef WIN32
   Sforeign_symbol("(cs)ee_write_chars", ee_write_chars);
+#endif
+#ifdef __EMSCRIPTEN__
+  racket_em_init_foreign();
 #endif
 }
 
@@ -153,6 +197,10 @@ void racket_boot(racket_boot_arguments_t *ba)
     rktio_set_dll_path((wchar_t *)ba->dll_dir);
   if (ba->dll_open)
     rktio_set_dll_procs(ba->dll_open, ba->dll_find_object, ba->dll_close);
+#endif
+
+#ifdef __EMSCRIPTEN__
+  rktio_set_dll_procs(find_builtin_library, find_registered_object, NULL);
 #endif
 
   Sscheme_register_signal_registerer(rktio_will_modify_os_signal_handler);

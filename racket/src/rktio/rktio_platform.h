@@ -201,6 +201,21 @@
 
 #endif
 
+  /************ Emscripten (WebAssembly) *************/
+
+#if defined(__EMSCRIPTEN__)
+
+# define USE_TM_GMTOFF_FIELD
+# define USE_TM_ZONE_FIELD
+# define USE_SYSCONF_NPROCESSORS_ONLN
+
+/* `getdtablesize` is declared but not implemented; include the
+   declaration before defining a macro */
+# include <unistd.h>
+# define getdtablesize() ((int)sysconf(_SC_OPEN_MAX))
+
+#endif
+
   /***************************************************/
 
 /***** CONFIGURATION FLAG DESCRPTIONS ******/

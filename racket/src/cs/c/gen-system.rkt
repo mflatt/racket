@@ -142,7 +142,9 @@
                         32
                         (if (eq? arch 'ppc)
                             32
-                            64)))
+                            (if (regexp-match? #rx"^t?pb32" (symbol->string machine))
+                                32
+                                64))))
           'so-find (if (equal? slsp-suffix "")
                        (if (eq? os 'unix)
                            'system

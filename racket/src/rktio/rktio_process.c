@@ -440,6 +440,9 @@ void centralized_starting_child()
 {
   pthread_mutex_lock(&child_wait_lock);
 
+#ifndef __EMSCRIPTEN__
+  /* Emscripten doesn't support processes or `sigwait`, so the thread
+     would just spin */
   if (!started_thread) {
     pthread_t signal_thread;
 
@@ -459,6 +462,7 @@ void centralized_starting_child()
     (void)pthread_detach(signal_thread);
     started_thread = 1;
   }
+#endif
 
   pending_children++;
 
