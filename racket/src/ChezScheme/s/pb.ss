@@ -608,7 +608,7 @@
                      asm-call-arena asm-stack-call
                      asm-inc! asm-lock! asm-cas! asm-fence
                      asm-fpop-2 asm-fpsqrt asm-c-simple-call
-                     asm-return asm-c-return asm-size asm-nop
+                     asm-return asm-c-return asm-size asm-nop asm-count
                      asm-enter asm-foreign-call asm-foreign-callable
                      asm-kill
                      signed16?)
@@ -662,6 +662,7 @@
            #'(emit-op op x ...))])))
 
   (define-op nop     nop-op)
+  (define-op count   count-op)
   (define-op literal literal-op)
 
   (define-op mov   mov-op (constant pb-i->i))
@@ -753,6 +754,11 @@
     (lambda (op code*)
       (emit-code (op code*)
         (constant pb-nop))))
+
+  (define count-op ; payload is a counter, initially 0
+    (lambda (op code*)
+      (emit-code (op code*)
+        (constant pb-count))))
   
   (define literal-op
     (lambda (op dest code*)
@@ -1596,6 +1602,10 @@
   (define asm-nop
     (lambda ()
       (make-chunk (emit nop '()))))
+
+  (define asm-count
+    (lambda ()
+      (make-chunk (emit count '()))))
 
   (module (asm-foreign-call asm-foreign-callable)
     (define int-argument-regs (lambda () (list %Carg1 %Carg2 %Carg3 %Carg4 %Carg5 %Carg6 %Carg7)))

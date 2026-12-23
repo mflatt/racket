@@ -1067,6 +1067,10 @@ static ptr s_make_code(iptr flags, iptr free, ptr name, ptr arity_mark, iptr n, 
 
     S_thread_end_code_write(tc, 0, 1, NULL, 0);
 
+#ifdef PBWASM
+    S_pbwasm_note_code(co);
+#endif
+
     return co;
 }
 
@@ -2148,6 +2152,19 @@ static void s_breakhere(UNUSED ptr x) {
   return;
 }
 
+#ifdef __EMSCRIPTEN__
+# include <emscripten.h>
+/* Emscripten's stdin and stdout are always terminals, so check the
+   real ones when running in Node; a browser page acts as a terminal */
+EM_JS(int, em_std_isatty, (void), {
+  if (ENVIRONMENT_IS_NODE) {
+    var tty = require("tty");
+    return (tty.isatty(0) && tty.isatty(1)) ? 1 : 0;
+  }
+  return 1;
+});
+#endif
+
 static IBOOL s_interactivep(void) {
   static INT interactivep = -1;
   if (interactivep == -1) {
@@ -2161,6 +2178,8 @@ static IBOOL s_interactivep(void) {
        && GetConsoleScreenBufferInfo(hStdout, &csbiInfo)
        && GetConsoleMode(hStdin, &InMode)
        && GetConsoleMode(hStdout, &OutMode);
+#elif defined(__EMSCRIPTEN__)
+    interactivep = em_std_isatty();
 #else /* WIN32 */
     interactivep = isatty(0) && isatty(1);
 #endif /* WIN32 */

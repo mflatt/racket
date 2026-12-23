@@ -2,7 +2,7 @@
 ;; Check to make we're using a build of Chez Scheme
 ;; that has all the features we need.
 (define-values (need-maj need-min need-sub need-pre)
-  (values 10 5 0 3))
+  (values 10 5 0 4))
 
 (unless (guard (x [else #f]) (eval 'scheme-pre-release))
   (error 'compile-file
@@ -117,6 +117,7 @@
 (enable-arithmetic-left-associative #t)
 (enable-safe-for-space-closures #t)
 (library-timestamp-mode 'exists)
+(enable-pbwasm #f)
 
 (define (compile-it)
  (cond

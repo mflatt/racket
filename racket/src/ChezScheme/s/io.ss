@@ -3302,6 +3302,7 @@ implementation notes:
              (s-process s #t))]
           [(s b-mode)
            (unless (string? s) ($oops who "~s is not a string" s))
+           (unless (buffer-mode? b-mode) ($oops who "~s is not a valid buffer mode" b-mode))
            (apply (lambda (ifd efd ofd pid)
                     (values
                       (subprocess-port who 'stdin ofd pid b-mode #f)
@@ -3311,6 +3312,7 @@ implementation notes:
              (s-process s #t))]
           [(s b-mode maybe-transcoder)
            (unless (string? s) ($oops who "~s is not a string" s))
+           (unless (buffer-mode? b-mode) ($oops who "~s is not a valid buffer mode" b-mode))
            (unless (or (not maybe-transcoder) ($transcoder? maybe-transcoder))
              ($oops who "~s is not #f or a transcoder" maybe-transcoder))
            (apply (lambda (ifd efd ofd pid)

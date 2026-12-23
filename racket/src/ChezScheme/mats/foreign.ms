@@ -262,7 +262,9 @@
                        (guard (x [#t #f])
                               (load-shared-object path)
                               #t))])
-       (or (try-load "libc.so.7")
+       (or (and (embedded?) ; C library is part of the executable
+                (try-load #f))
+           (try-load "libc.so.7")
            (try-load "libc.so.6")
            (try-load "libc.dylib")))
      (error? (load-shared-object 3)))]
@@ -394,8 +396,9 @@
    (parameterize ([current-eval interpret])
        (eq? 'foo ((foreign-procedure "idiptr" (scheme-object) scheme-object) 'foo)))
 
-   (not (eq? 'foo ((foreign-procedure "idiptr" (scheme-object) void) 'foo)))
-   (not (eq? 'foo ((foreign-procedure __atomic "idiptr" (scheme-object) void) 'foo)))
+   ;; calling a function with the wrong type traps in WebAssembly:
+   (or (embedded?) (not (eq? 'foo ((foreign-procedure "idiptr" (scheme-object) void) 'foo))))
+   (or (embedded?) (not (eq? 'foo ((foreign-procedure __atomic "idiptr" (scheme-object) void) 'foo))))
 
    (parameterize ([current-eval interpret])
        (eq? 'foo ((foreign-procedure __atomic "idiptr" (scheme-object) scheme-object) 'foo)))
@@ -536,7 +539,7 @@
      (let ([s "now is the time for all good men"]
            [r "                                "])
        (let ([bv ($string->bytevector r)])
-         ((foreign-procedure (if (windows?) "windows_strcpy" "strcpy") (u8* string) void) bv s)
+         ((foreign-procedure (if (windows?) "windows_strcpy" "strcpy") (u8* string) void*) bv s)
          (= 0 ((foreign-procedure (if (windows?) "windows_strcmp" "strcmp") (u8* string) integer-32) bv s)))))
    (error? ((foreign-procedure "id" (string) void) 'foo))
 
@@ -741,9 +744,9 @@
   (equal? ((foreign-procedure "(cs)s_test_schlib" () void)) (void))
 
   (begin
-    (define $siv (foreign-procedure "(cs)Sinteger_value" (ptr) void))
-    (define $si32v (foreign-procedure "(cs)Sinteger32_value" (ptr) void))
-    (define $si64v (foreign-procedure "(cs)Sinteger64_value" (ptr) void))
+    (define $siv (foreign-procedure "(cs)Sinteger_value" (ptr) iptr))
+    (define $si32v (foreign-procedure "(cs)Sinteger32_value" (ptr) integer-32))
+    (define $si64v (foreign-procedure "(cs)Sinteger64_value" (ptr) integer-64))
     (define ($check p n)
       (or (= (optimize-level) 3)
           (guard (c [(and (assertion-violation? c)
@@ -3119,6 +3122,7 @@
         (scheme-object scheme-object)
         fixnum))
     (eqv? (Srvtest_fixnum Frvtest_fixnum 16) 256))
+  (or (embedded?) ; calling a function with the wrong type traps in WebAssembly
   (let ()
     (define Frvtest_fixnum
       (foreign-callable
@@ -3129,7 +3133,7 @@
       (foreign-procedure "Srvtest_int32"
         (scheme-object scheme-object)
         void))
-    (eqv? (Srvtest_fixnum Frvtest_fixnum 16) (void)))
+    (eqv? (Srvtest_fixnum Frvtest_fixnum 16) (void))))
   #;(error? (foreign-callable values (scheme-object) foreign-pointer))
   #;(error? (foreign-callable values (scheme-object) (foreign-object 16 4)))
   #;(error? (foreign-callable values (foreign-pointer) void))
@@ -3190,7 +3194,7 @@
    (begin
      (with-object-kept-live
       code
-      ((foreign-procedure (foreign-callable-entry-point code) () scheme-object)))
+      ((foreign-procedure (foreign-callable-entry-point code) () void)))
      #t)
 
   (not (locked-object?
@@ -3227,6 +3231,7 @@
     '(#f 13))
   (begin
     (define $stack-depth (cond
+                           [(embedded?) 500] ; Emscripten's default C stack is small
                            [(pb?) 1000] ; interpreter frames are big
                            [else 8000]))
     (define $base-value 37)
@@ -3475,7 +3480,7 @@
 
   ;; regression test related to saving registers that hold allocated
   ;; callable argument
-  (let* ([call-with-many-args (foreign-procedure "call_with_many_args" (void*) boolean)]
+  (let* ([call-with-many-args (foreign-procedure "call_with_many_args" (void*) void)]
          [result #f]
          [cb (foreign-callable
               (lambda (i s1 s2 s3 s4 i2 s6 s7 i3)
@@ -3600,6 +3605,7 @@
          ((foreign-procedure __com 4 (iptr int) int) com-instance 17))
        37))])
 
+(unless (embedded?) ; no subprocesses
 (mat die-gracefully-without-stderr
   (let-values ([(to-stdin from-stdout from-stderr pid)
                 (open-process-ports (format "~a -q" (patch-exec-path *scheme*))
@@ -3629,7 +3635,7 @@
               (equal? s2 "61")
               (equal? s3 "#<procedure abort>")
               (eqv? pid^ pid)))))))
-)
+))
 
 (mat varargs
   (begin
@@ -3650,13 +3656,15 @@
                 a6ios ta6ios arm64ios tarm64ios)
          '(load-shared-object "libc.dylib")]
         [(pb pb32l pb32b pb64l pb64b tpb tpb32l tpb32b tpb64l tpb64b)
-         '(let ([try-load (lambda (path)
-                            (guard (x [#t #f])
-                                   (load-shared-object path)
-                                   #t))])
-            (or (try-load "libc.so.7")
-                (try-load "libc.so.6")
-                (try-load "libc.dylib")))]
+         (if (embedded?)
+             '(load-shared-object #f) ; C library is part of the executable
+             '(let ([try-load (lambda (path)
+                                (guard (x [#t #f])
+                                       (load-shared-object path)
+                                       #t))])
+                (or (try-load "libc.so.7")
+                    (try-load "libc.so.6")
+                    (try-load "libc.dylib"))))]
         [else (error 'load-libc "unrecognized machine type ~s" (machine-type))]))
     (define varargs_df (foreign-procedure (__varargs_after 1) "varargs_df" (double int int) double))
     (define varargs_dfii (foreign-procedure (__varargs_after 2) "varargs_dfii" (double int int) double))

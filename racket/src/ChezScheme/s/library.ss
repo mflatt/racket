@@ -1239,9 +1239,15 @@
   (define (collector)
     (if $collect-request-pending
         (let ([handler $collect-rendezvous])
-          (restart-timer)
+          (pbwasm)
           (handler))
-        (restart-timer)))
+        (pbwasm)))
+  (define (pbwasm)
+    ;; translate code that has become hot (see "pbwasm.ss")
+    (when $pbwasm-hot-pending
+      (set! $pbwasm-hot-pending #f)
+      ($pbwasm-hot!))
+    (restart-timer))
   (define (restart-timer)
     (cond
       [($tc-field 'timer-ticks ($tc)) =>

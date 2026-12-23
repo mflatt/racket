@@ -243,14 +243,20 @@
         [(revisit) (constant fasl-type-revisit)]
         [(load) (constant fasl-type-visit-revisit)]
         [else ($oops who "invalid situation ~s" situation)]))
+    (define (go/translate p situation externals)
+      ;; translate newly loaded code, if enabled (see "pbwasm.ss")
+      ($pbwasm-start!)
+      (let ([x (go p situation externals)])
+        ($pbwasm-pending!)
+        x))
     (case-lambda
-      [(p) (go p (constant fasl-type-visit-revisit) '#())]
-      [(p situation) (go p (parse-situation situation) '#())]
+      [(p) (go/translate p (constant fasl-type-visit-revisit) '#())]
+      [(p situation) (go/translate p (parse-situation situation) '#())]
       [(p situation externals)
        (let ([situation (parse-situation situation)])
          (unless (vector? externals)
            ($oops who "not a vector ~s" externals))
-         (go p situation externals))])))
+         (go/translate p situation externals))])))
 
 (define ($compiled-file-header? ip)
   (let ([pos (port-position ip)])

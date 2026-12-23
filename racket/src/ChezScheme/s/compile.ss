@@ -1834,7 +1834,11 @@
 
 (set! $compile-backend
   (lambda (x2)
-    (c-mkcode (c-compile x2))))
+    ;; translate the new code before it runs, if enabled (see "pbwasm.ss")
+    ($pbwasm-start!)
+    (let ([p (c-mkcode (c-compile x2))])
+      ($pbwasm-pending!)
+      p)))
 
 (let ()
   (define emit-boot-header

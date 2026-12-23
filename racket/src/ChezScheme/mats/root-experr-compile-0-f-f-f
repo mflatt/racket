@@ -18,6 +18,7 @@ primvars.mo:Expected error testing (environment (quote (chezscheme)) (quote (che
 primvars.mo:Expected error testing (environment (quote (chezscheme)) (quote (chezscheme)) (quote #f)): Exception in environment: invalid library reference #f
 primvars.mo:Expected error testing (base-exception-handler (quote 0)): Exception in default-exception-handler: 0 is not a procedure
 primvars.mo:Expected error testing (base-exception-handler (quote #f)): Exception in default-exception-handler: #f is not a procedure
+primvars.mo:Expected error testing (enable-pbwasm (quote #!eof)): Exception in enable-pbwasm: #!eof is not #f, always, or demand
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (quote 0)): Exception in call-in-continuation: 1.0+2.0i is not a continuation
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (quote #f)): Exception in call-in-continuation: 1.0+2.0i is not a continuation
 primvars.mo:Expected error testing (call-in-continuation 1.0+2.0i (quote 8) values): Exception in call-in-continuation: 1.0+2.0i is not a continuation

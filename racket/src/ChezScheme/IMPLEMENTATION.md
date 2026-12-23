@@ -1450,6 +1450,123 @@ code to go back to running in interpreted mode for the same code
 object where it started; that is, general jumps and bailing out of
 chunk mode are implemented in the same way.
 
+### Run-Time Wasm Chunks
+
+In a pb32 build for WebAssembly via Emscripten without threads, code
+can be translated to Wasm chunks at run time, analogous to the way
+that other platforms compile to machine code. Translation is
+implemented by "s/pbwasm.ss", and it is controlled by the
+`enable-pbwasm` parameter:
+
+ * `'always`: code produced by `compile` is translated before it
+   runs, and code loaded by `fasl-read` (which is used by `load` and
+   library loading) is translated after it is read. To find the new
+   code objects, the kernel records each code object that is created
+   between calls to `$pbwasm-start!` and `$pbwasm-pending!`, which
+   are called by `$compile-backend` and `fasl-read`.
+
+ * `'demand`: code is translated after it has been called enough
+   times. When `enable-pbwasm` is not `#f`, the compiler starts each
+   code object for a pb32 machine type with a `pb-count` instruction.
+   The interpreter uses the instruction's 24-bit payload as a
+   counter, and when the count reaches a threshold (currently 1000),
+   the kernel records the code object in a preallocated vector (since
+   the interpreter cannot allocate) and requests an event, the way
+   that a collection is requested. The event handler then calls
+   `$pbwasm-hot!` to translate recorded code. Translation replaces
+   the `pb-count` instruction with a `pb-chunk` instruction, and the
+   translated function treats `pb-count` as a no-op. Only calls are
+   counted, so a hot loop within a procedure that is called only a few
+   times stays interpreted; benchmarks that are meant to estimate the
+   performance of translated code should use `'always`.
+
+ * `#f`: no translation on compile or load, and the compiler omits
+   `pb-count`. Hot code reported by `pb-count` instructions in code
+   compiled earlier is ignored.
+
+The initial value of `enable-pbwasm` is configured into the kernel:
+it is `'demand` for an Emscripten build unless `configure` is given
+`--emwasm=always` or `--emwasm=no`, and it is `#f` for other builds.
+Boot files are compiled with `enable-pbwasm` as `#f`, since they are
+expected to be pbchunked, if anything. Code that exists before
+translation is enabled, including code in the boot files, can be
+translated explicitly with `($pbwasm-translate! proc)`, which
+translates the code reachable from *proc*. Use `$pbwasm-supported?`
+to check whether translation is available, since pb32l boot files can
+be used with a kernel that does not support it; in that case, the
+`enable-pbwasm` parameter affects only code generation.
+
+The `pb-count` opcode is new, and the C code for the interpreter
+handles it only when "equates.h" defines `pb_count`, so that a kernel
+can still be built from "boot/pb" files that predate the opcode while
+bootstrapping.
+
+Translation works on one code object at a time. The pb instructions
+of a code object become a single Wasm function that implements the
+pbchunk protocol, and the instruction at each entry point of the code
+object is replaced with a `pb-chunk` instruction to call the
+function. Entry points are the start of the code, return points, and
+instructions that follow ones that are left to the interpreter, such
+as atomic operations and `pb-return`. Within the function, pb
+registers are Wasm locals, which are loaded from and stored to the
+machine state as needed at entry, exit, and around calls to C; branches
+within the code object are Wasm branches, where a backward branch
+goes through a `br_table` dispatch in a loop. (Relooping with
+Ramsey's algorithm to avoid the dispatch loop was tried; it did not
+make translated code faster overall when running in V8.) A
+`pb-call` instruction becomes a Wasm `call_indirect`, since a C
+function pointer in Emscripten is an index into the function table.
+
+Code objects translated together become one Wasm module, which the
+kernel compiles and instantiates using JavaScript, importing the
+executable's memory and function table (so the executable is linked
+with `-s ALLOW_TABLE_GROWTH=1`). The kernel adds each module function
+to the table and registers it as a chunk. The kernel support is in
+"c/pb.c", and it is compiled when `PBWASM` is defined by "externs.h".
+
+Since a `pb-chunk` instruction has a 16-bit chunk index, a process
+can have at most 65536 chunks, including the ones in pbchunk boot
+files. Indices are reclaimed: "pbwasm.ss" keeps a weak pair for each
+translated code object with its chunk index, and before translating
+more code, it sweeps (at most once per collection) for code objects
+that have been collected. A dead object's index is released to the
+kernel, which clears its function-table slot (so that a module can be
+reclaimed by the JavaScript engine once all of its functions are
+gone) and reuses the index and the slot for a later chunk. Only
+indices allocated at run time are released; the ones registered by
+pbchunk boot files are permanent. A foreign callable's code object
+is a copy of a template code object, including any `pb-chunk`
+instructions, so the kernel keeps the template reachable from each
+copy (via an ephemeron pair) to keep the template's indices from
+being released while a copy is live.
+
+If all indices are in use by live code, translation is skipped and
+code remains interpreted; a skipped code object's `pb-count` counter
+is reset, so that it can be reported again after indices have been
+freed. The `'demand` mode makes running out much less likely, since
+only code that runs often is translated; for example, loading
+DrRacket's libraries creates about 127,000 code objects. The
+`$pbwasm-stats` function reports the number of translated code
+objects, the number still live, the number released, the size of
+generated Wasm code, the time spent, and the number of chunk indices
+that remain.
+
+On small benchmarks running in Node, translated code runs 3 to 4
+times as fast as interpreted pb code, and about as fast as pbchunk C
+code that is compiled ahead of time via Emscripten. Translation takes
+0.2 to 0.3 milliseconds per code object, including the time for the
+JavaScript engine to compile the generated module.
+
+To test translation, run the mats in an Emscripten build that is
+configured with `--emnodefs` (see [Emscripten
+Builds](#emscripten-builds-for-webassembly)); they run with
+`enable-pbwasm` as `'always` by default, and the `pw` mat option
+selects a different mode, as in `bin/zuo <workarea> test-one pw=demand`.
+
+For debugging, `($pbwasm-dump! prefix)` writes each generated module
+to a file, along with the names of the code objects that it
+implements; "wasm-dis" from Binaryen can disassemble a module.
+
 # Emscripten Builds for WebAssembly
 
 When building for WebAssembly via Emscripten, the executable waits for
@@ -1487,7 +1604,10 @@ By default, `load-shared-object` is not supported, even with
 dynamic-linking support (`-s MAIN_MODULE=1`), so that
 `load-shared-object` can load an Emscripten "side module" and so that
 `(load-shared-object #f)` makes the executable's own exported C
-functions available. Use `emcc -s SIDE_MODULE=1` to compile a side
+functions available. Emscripten exports only functions that are
+compiled as position-independent code, so `--emdlopen` also adds
+`-fPIC` to `CFLAGS`; that makes the Chez Scheme C API, such as
+`Scons`, available to side modules. Use `emcc -s SIDE_MODULE=1` to compile a side
 module, and compile with `-pthread` when Chez Scheme is configured
 with `--threads`. The side module must be available in Emscripten's
 virtual filesystem, for example by adding `--embed-file <path>@<name>`
@@ -1503,6 +1623,36 @@ particular, with the default JSPI mode, all objects are compiled with
 "libkernel.a" must use that flag, too. The console support in
 "c/em-console.c", "c/em-node.js", and "c/em-page.html" is not part of
 "libkernel.a".
+
+A pb32l build without threads translates pb code to Wasm at run time
+on demand; see [Run-Time Wasm Chunks](#run-time-wasm-chunks). Use
+`--emwasm=always` or `--emwasm=no` to change the initial mode.
+
+To run tests, configure with `--emnodefs`. That option links the
+executable with Emscripten's NODEFS support and "c/em-nodefs.js",
+which, when running in Node, mounts each top-level directory of the
+host filesystem at the same path in Emscripten's virtual filesystem,
+keeps the current directory in sync with the host's, and copies the
+host's environment variables. Test targets such as `make test-one` and
+`make test` then run the mats in Node. The mats see `(embedded?)` as
+true, and `*scheme*` is a command that runs "scheme.js" in Node.
+Since `open-process-ports` cannot start a subprocess, but Emscripten
+implements `system` in Node, the mats' `separate-eval` and similar
+helpers use `system` with files for input and output, and tests that
+need a subprocess with ports are skipped. Tests in "ftype.ms" that
+compile C code are also skipped. The "foreign.ms" tests run only
+when Chez Scheme is also configured with `--enable-libffi` and
+`--emdlopen`, in which case "foreign1.so" is compiled as a side
+module; tests there that deliberately call a C function using the
+wrong type are skipped, because WebAssembly traps on such a call.
+Emscripten's default C stack is small (64 KB), which limits the depth
+of nested callbacks through `foreign-callable`, so "foreign.ms" uses a
+smaller depth when embedded; add `-s STACK_SIZE=<bytes>` to `LDFLAGS`
+to allow deeper nesting. Unless the `pw` mat option is given (as `pw=f`,
+`pw=always`, or `pw=demand`), the mats run with `enable-pbwasm` set to
+`'always`, so that test code is translated to Wasm when it is
+compiled; translating on demand would make allocation measured by some
+tests unpredictable.
 
 # Changing the Version Number
 

@@ -118,6 +118,8 @@ x86_64_level=1
 empetite=no
 emasyncify=no
 emdlopen=no
+emwasm=demand
+emnodefs=no
 android=no
 crossCompile=no
 moreBootFiles=
@@ -462,6 +464,12 @@ while [ $# != 0 ] ; do
     --emdlopen)
       emdlopen=yes
       ;;
+    --emwasm=*)
+      emwasm=`echo $1 | sed -e 's/^--emwasm=//'`
+      ;;
+    --emnodefs)
+      emnodefs=yes
+      ;;
     --cross)
       crossCompile=yes
       ;;
@@ -758,6 +766,8 @@ if [ "$help" = "yes" ]; then
   echo "  --empetite                        omit \"scheme.boot\" with emscripten"
   echo "  --emasyncify                      use Asyncify instead of JSPI with emscripten"
   echo "  --emdlopen                        support load-shared-object with emscripten"
+  echo "  --emwasm=<mode>                   initial enable-pbwasm with emscripten: demand, always, or no ($emwasm)"
+  echo "  --emnodefs                        host filesystem in Node with emscripten, enables tests"
   echo "  --start=<name>                    load <boot>.boot instead of <exe>.boot"
   echo "  --[no]gzip-man-pages              compress manual pages ($gzipmanpages)"
   echo "  --workarea=<pathname>             build directory ($w)"
@@ -924,10 +934,26 @@ if [ "$addflags" = "yes" ] ; then
     fi
 fi
 
+# Initial mode for translating to Wasm at run time (see "s/pbwasm.ss")
+if [ "$emscripten" = "yes" ] ; then
+    case "$emwasm" in
+        no) emwasmMode=0 ;;
+        always) emwasmMode=1 ;;
+        demand) emwasmMode=2 ;;
+        *) echo "Unrecognized --emwasm mode: $emwasm"; exit 1 ;;
+    esac
+    CFLAGS="${CFLAGS} -DPBWASM_INITIAL_MODE=${emwasmMode}"
+fi
+
 # Suspending via JSPI requires WebAssembly-native `longjmp` support, and
 # the choice must be consistent for all objects
 if [ "$emscripten" = "yes" -a "$emasyncify" = "no" -a "$addflags" = "yes" ] ; then
     CFLAGS="${CFLAGS} -s SUPPORT_LONGJMP=wasm"
+fi
+
+# Dynamic linking exports only symbols from position-independent code
+if [ "$emscripten" = "yes" -a "$emdlopen" = "yes" -a "$addflags" = "yes" ] ; then
+    CFLAGS="${CFLAGS} -fPIC"
 fi
 
 # Add libffi library, unless suppressed by --disable-auto-flags
@@ -1056,6 +1082,11 @@ case "${flagsmuni}" in
         mdcflags="-fPIC -shared"
         mdinclude="-I/usr/local/include"
         ;;
+    em)
+        if [ "$emdlopen" = yes ]; then
+            mdcflags="-s SIDE_MODULE=1"
+        fi
+        ;;
 esac
 
 # dynamic linking flags for c/Mf-unix
@@ -1086,7 +1117,7 @@ case "${flagsmuni}" in
         mdldflags="-mi386nto"
         ;;
     em)
-        mdlinkflags="-s EXIT_RUNTIME=1 -s ALLOW_MEMORY_GROWTH=1 -s SINGLE_FILE=1"
+        mdlinkflags="-s EXIT_RUNTIME=1 -s ALLOW_MEMORY_GROWTH=1 -s ALLOW_TABLE_GROWTH=1 -s SINGLE_FILE=1"
         mdlinkflags="${mdlinkflags} -Wl,--wrap=read -Wl,--wrap=write"
         if [ "$emasyncify" = yes ]; then
             emSuspend=asyncify
@@ -1100,9 +1131,7 @@ case "${flagsmuni}" in
             mdlinkflags="${mdlinkflags} -s MAIN_MODULE=1"
         fi
         if [ "$libffi" = yes ]; then
-            # libffi closures are added to the function table, and libffi's
-            # JavaScript code uses these functions without declaring them
-            mdlinkflags="${mdlinkflags} -s ALLOW_TABLE_GROWTH=1"
+            # libffi's JavaScript code uses these functions without declaring them
             mdlinkflags="${mdlinkflags} -s EXPORTED_FUNCTIONS=_main,_malloc,_free"
             mdlinkflags="${mdlinkflags} -s EXPORTED_RUNTIME_METHODS=stackSave,stackAlloc,stackRestore"
         fi
@@ -1244,6 +1273,7 @@ exePostStep=$exePostStep
 exeSuffix=$exeSuffix
 emSuspend=$emSuspend
 emDlopen=$emdlopen
+emNodefs=$emnodefs
 zlibConfigureEnv=$zlibConfigureEnv
 zlibConfigureFlags=
 CC_FOR_BUILD=$CC_FOR_BUILD

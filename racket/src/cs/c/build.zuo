@@ -114,7 +114,11 @@
                                           scheme.boot)))
 
   (define (add-scheme-kernel-config config)
-    (hash-set* config
+    (hash-set* (if emscripten?
+                   ;; Start with `enable-pbwasm` as `'demand`, like the default
+                   ;; for Chez Scheme's own `configure`
+                   (config-merge config 'CFLAGS "-DPBWASM_INITIAL_MODE=2")
+                   config)
                'zlibConfigureEnv (if cross?
                                      ;; Makes cross compilation work more reliably for zlib, because
                                      ;; it causes zlib/configure to use given AR, etc.

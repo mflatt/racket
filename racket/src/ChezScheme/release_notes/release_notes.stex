@@ -141,6 +141,18 @@ from earlier versions must be rebuilt. When configured with
 new C library function \scheme{Sforeign_lookup} finds the address of a
 foreign entry point by name.
 
+\subsection{Run-time translation to WebAssembly for Emscripten builds (10.5.0)}
+
+In a 32-bit portable bytecode (pb) build for Emscripten without
+threads, compiled code can be translated to WebAssembly at run time,
+which makes it run several times as fast as interpreted bytecode.
+The new \scheme{enable-pbwasm} parameter selects whether code is
+translated as it is compiled or loaded (\scheme{always}), after it
+has been run enough times (\scheme{demand}), or not at all
+(\scheme{#f}). The default for an Emscripten build is
+\scheme{demand}, and the new \scheme{--emwasm=\var{mode}} option for
+\scheme{configure} selects a different default.
+
 \subsection{Safe-for-space closures (10.5.0)}
 
 When the new \scheme{enable-safe-for-space-closures} parameter is set

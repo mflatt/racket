@@ -542,8 +542,9 @@ console where Scheme runs in a worker:
    starts again with a fresh Scheme process.
 
 See "IMPLEMENTATION.md" for more information about Emscripten builds,
-including the `--emasyncify`, `--enable-libffi`, and `--emdlopen`
-options and using `--threads`.
+including the `--emasyncify`, `--enable-libffi`, `--emdlopen`,
+`--emwasm`, and `--emnodefs` options, using `--threads`, and running
+tests.
 
 To build Emscripten output that runs a specific program, compile the
 program as a boot file that sets the `scheme-start` parameter, then

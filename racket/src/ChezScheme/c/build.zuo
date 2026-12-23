@@ -74,7 +74,7 @@
   (define c-config-file
     (at-dir "config.h"))
   (define c-config-keys
-    '(disablecurses disablex11 enablelibffi emDlopen alwaysUseBootFile preloadBootFiles relativeBootFiles
+    '(disablecurses disablex11 enablelibffi emDlopen emNodefs alwaysUseBootFile preloadBootFiles relativeBootFiles
                     InstallBin InstallLib))
 
   ;; sources for "kernel.o":
@@ -131,6 +131,10 @@
   (define emscripten? (equal? (lookup 'exeSuffix) ".html"))
   (define em-page (at-source "em-page.html"))
   (define em-node (at-source "em-node.js"))
+  ;; with `--emnodefs`, mounts the host filesystem when running in Node:
+  (define em-nodefs (and emscripten?
+                         (equal? (lookup 'emNodefs) "yes")
+                         (at-source "em-nodefs.js")))
 
   (define main-src-files
     (if emscripten?
@@ -244,7 +248,8 @@
               :recur]
 
      [:target ,exe (,kernel-dep ,@main-objs ,@res-deps ,@preload-files ,(at-source "mingw.zuo")
-                          ,@(if emscripten? (list em-page em-node) '()))
+                          ,@(if emscripten? (list em-page em-node) '())
+                          ,@(if em-nodefs (list em-nodefs) '()))
               ,(lambda (path token)
                  (mkdir-p (path-only path))
                  ;; For Emscripten, link to a self-contained ".js" file that
@@ -270,6 +275,12 @@
                                             (config-merge config
                                                           'LDFLAGS
                                                           (build-shell "--pre-js" (string->shell em-node)))
+                                            config)]
+                                [config (if em-nodefs
+                                            (config-merge config
+                                                          'LDFLAGS
+                                                          (build-shell "-lnodefs.js"
+                                                                       "--pre-js" (string->shell em-nodefs)))
                                             config)]
 				[config (if (and (not msvc?)
 						 (for-windows? config))

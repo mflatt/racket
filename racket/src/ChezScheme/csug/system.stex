@@ -2905,6 +2905,46 @@ otherwise take constant time.
 
 %----------------------------------------------------------------------------
 \entryheader
+\formdef{enable-pbwasm}{\categorythreadparameter}{enable-pbwasm}
+\listlibraries
+\endentryheader
+
+\index{WebAssembly}%
+This parameter controls run-time translation of compiled code to
+WebAssembly for a 32-bit portable bytecode (pb) build that runs
+via Emscripten without threads. The parameter's value is one of the
+following:
+
+\begin{itemize}
+\item \scheme{always}: code is translated when it is compiled by
+\scheme{compile} or \scheme{interpret}, or when it is loaded by
+\scheme{fasl-read} (which is used by \scheme{load}, for example).
+
+\item \scheme{demand}: code is translated after it has been called
+some number of times. The compiler supports this mode by adding an
+instruction to the start of each compiled procedure to count calls,
+so it applies only to code that is compiled while the parameter is
+not \scheme{#f}. Since only calls are counted, a loop within a
+procedure that is called only a few times is not translated.
+
+\item \scheme{#f}: code is not translated, and the compiler does
+not add instructions to count calls.
+\end{itemize}
+
+\noindent
+The default is normally \scheme{#f}, but it is \scheme{demand} by
+default in an Emscripten build of {\ChezScheme}, unless a different
+mode is chosen when the build is configured. The parameter affects
+compilation for a 32-bit pb machine type even when the compiler runs
+on a different machine type, so it can be used to prepare compiled
+code for translation on demand, but translation happens only in a
+build that supports it. The number of translated procedures that
+are live at once is limited; when the limit is reached, additional
+code is interpreted until translated procedures are reclaimed by the
+garbage collector.
+
+%----------------------------------------------------------------------------
+\entryheader
 \formdef{generate-wpo-files}{\categorythreadparameter}{generate-wpo-files}
 \listlibraries
 \endentryheader

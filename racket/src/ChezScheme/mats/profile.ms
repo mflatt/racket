@@ -589,7 +589,8 @@
   ; verify that annotations are preserved within syntax objects when
   ; profiling is enabled even when generation of inspector information
   ; is disabled.
-  (begin
+  (or (embedded?)
+   (begin
     (mkfile "testfile-ca3.ss"
       '(library (testfile-ca3) (export a) (import (chezscheme))
          (define-syntax a (lambda (x) #'(cons 0 1)))))
@@ -608,12 +609,13 @@
          (parameterize ([compile-profile #t])
            (compile-program x)))
       'cp3)
-    #t)
-  (equal?
-    (separate-eval
-      '(load-program "testfile-cp3.so")
-      '(cdr (find (lambda (x) (equal? (source-file-descriptor-path (source-object-sfd (car x))) "testfile-ca3.ss")) (profile-dump))))
-    "(0 . 1)\n123\n")
+    #t))
+  (or (embedded?)
+      (equal?
+       (separate-eval
+         '(load-program "testfile-cp3.so")
+         '(cdr (find (lambda (x) (equal? (source-file-descriptor-path (source-object-sfd (car x))) "testfile-ca3.ss")) (profile-dump))))
+       "(0 . 1)\n123\n"))
 
   ; verify that we get profiling information for local macro transformers
   (begin

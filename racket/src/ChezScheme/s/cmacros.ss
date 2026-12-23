@@ -357,7 +357,7 @@
 ;; ---------------------------------------------------------------------
 ;; Version and machine types:
 
-(define-constant scheme-version #x0a050003)
+(define-constant scheme-version #x0a050004)
 
 (define-syntax define-machine-types
   (lambda (x)
@@ -3408,7 +3408,8 @@
     [pb-fp-call-arena-in] [pb-fp-call-arena-out]
     [pb-stack-call]
     [pb-fence pb-fences]
-    [pb-chunk]) ; dispatch to C-implemented chunks
+    [pb-chunk]  ; dispatch to C-implemented chunks
+    [pb-count]) ; at the start of code, counts for translation on demand
 
   ;; Only foreign procedures that match specific prototypes are
   ;; supported, where each prototype must be handled in "pb.c"

@@ -206,6 +206,21 @@
 (define-who compile-omit-concatenate-support
   ($make-thread-parameter #f (lambda (x) (and x #t))))
 
+(define-who enable-pbwasm
+  ($make-thread-parameter
+   ;; The initial value is configured into the kernel for Emscripten
+   ;; builds; it's #f otherwise, including for building boot files
+   (if (foreign-entry? "(cs)pbwasm_initial_mode")
+       (case ((foreign-procedure "(cs)pbwasm_initial_mode" () int))
+         [(1) 'always]
+         [(2) 'demand]
+         [else #f])
+       #f)
+   (lambda (x)
+     (unless (memq x '(#f always demand))
+       ($oops who "~s is not #f, always, or demand" x))
+     x)))
+
 (define-who compile-procedure-realm
   ($make-thread-parameter #f (lambda (x)
                                (when x

@@ -8932,7 +8932,19 @@
                 (fluid-let ([current-func func])
                   (let loop ([block* (reverse block*)] [chunk* '()] [offset 0])
                     (if (null? block*)
-                        (munge chunk* offset)
+                        (constant-case architecture
+                          [(pb)
+                           (constant-case ptr-bits
+                             [(32)
+                              ;; for translation to Wasm on demand (see "pbwasm.ss"),
+                              ;; start with a `pb-count` instruction; since offsets
+                              ;; are from the end, adding it does not change them
+                              (if (enable-pbwasm)
+                                  (let ([chunk (asm-count)])
+                                    (munge (cons chunk chunk*) (fx+ (chunk-size chunk) offset)))
+                                  (munge chunk* offset))]
+                             [else (munge chunk* offset)])]
+                          [else (munge chunk* offset)])
                         (let ([block (car block*)])
                           (let-values ([(code* chunk* offset) (Block block chunk* offset)])
                             (let ([chunk (make-lchunk (block-label block) code*)])

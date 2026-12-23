@@ -19,9 +19,9 @@
       (memq x
         '(equivalent-expansion? mat-run mat mat/cf
            mat-file mat-output enable-cp0 windows? embedded? pb? haiku?
-           *scheme* *mats-dir*
+           *scheme* *mats-dir* *embedded*
            *fuzz* ~= fl~= cfl~= == nan pi +pi +pi/2 +pi/4 -pi -pi/2 -pi/4 +e -e
-           separate-eval-tools separate-compile separate-eval run-script patch-exec-path $record->vector
+           separate-eval-tools separate-compile separate-eval run-script run-process patch-exec-path $record->vector
            $cat_flush
            test-cp0-expansion
            mkfile rm-rf touch find-source path-build-normal path-equal?

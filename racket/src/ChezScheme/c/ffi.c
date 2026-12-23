@@ -131,6 +131,9 @@ ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_floa
       int align = 1;
       size_t sz = 0;
       iptr count;
+#ifdef __EMSCRIPTEN__
+      iptr alternatives = 0;
+#endif
       ffi_type *out = alloc_for_ffi(alloc, sizeof(ffi_type));
       ffi_type *elem_out, **elements;
       ffi_cif cif;
@@ -144,6 +147,9 @@ ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_floa
           align = elem_out->alignment;
         if (elem_out->size > sz)
           sz = elem_out->size;
+#ifdef __EMSCRIPTEN__
+        alternatives++;
+#endif
         
         type = Scdr(type);
       }
@@ -161,6 +167,27 @@ ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_floa
       if ((sz % align) != 0) {
         sz += (align - (sz % align));
       }
+
+#ifdef __EMSCRIPTEN__
+      /* The WebAssembly C ABI passes and returns a union with multiple
+         alternatives by reference, while libffi would pass a struct
+         like the one synthesized below directly if it has a single
+         element. Describe the union as a struct with two elements and
+         the union's size and alignment, which libffi passes by
+         reference; libffi uses the size and alignment in that case,
+         and it does not recompute them when they are set. */
+      if (alternatives > 1) {
+        elements = (ffi_type **)alloc_for_ffi(alloc, 3 * sizeof(ffi_type*));
+        elements[0] = &ffi_type_sint8;
+        elements[1] = &ffi_type_sint8;
+        elements[2] = NULL;
+        out->size = sz;
+        out->alignment = align;
+        out->type = FFI_TYPE_STRUCT;
+        out->elements = elements;
+        return out;
+      }
+#endif
 
       /* Synthesize element list */
       count = 0;
@@ -761,10 +788,12 @@ static void closure_callback(UNUSED ffi_cif *cif, void *ret, void **args, void *
       *(ptr *)ret = *arena_start;
     }
   } else {
-#   ifdef PORTABLE_BYTECODE_BIGENDIAN
     type = Svector_ref(types, RET_TYPE_INDEX);
     if (Sboxp(type)) {
-      /* match promotion as expected by libffi */
+      /* match promotion as expected by libffi, which reads a full
+         `ffi_arg` for a small integer result; that matters for the
+         value's position on a big-endian machine, and it matters for
+         the upper bits with WebAssembly */
       ptr in_type = Sunbox(type);
       if (Sfixnump(in_type)) {
         switch(UNFIX(in_type)) {
@@ -813,7 +842,6 @@ static void closure_callback(UNUSED ffi_cif *cif, void *ret, void **args, void *
         }
       }
     }
-#endif
   }
 
 #ifdef PTHREADS

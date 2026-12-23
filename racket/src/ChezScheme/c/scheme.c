@@ -529,7 +529,9 @@ static char *get_defaultheapdirs() {
 
 static char *get_defaultheapdirs() {
 #if defined(__EMSCRIPTEN__)
-  return ".";
+  /* boot files are embedded at the root, and the current directory
+     may change before they're loaded (see "em-nodefs.js") */
+  return "/";
 #else
   return DEFAULT_HEAP_PATH;
 #endif

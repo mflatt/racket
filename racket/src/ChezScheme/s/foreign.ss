@@ -68,6 +68,8 @@
               (unless (or (string? x) (eq? x #f))
                 ($oops 'load-shared-object "invalid path ~s" x))
               (lso x)))
-          (lambda args
-             ($oops 'load-shared-object "not supported"))))
+          (lambda (x)
+            (unless (or (string? x) (eq? x #f))
+              ($oops 'load-shared-object "invalid path ~s" x))
+            ($oops 'load-shared-object "not supported"))))
 ) ;let

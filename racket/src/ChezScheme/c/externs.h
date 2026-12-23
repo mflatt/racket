@@ -452,6 +452,15 @@ extern NORETURN void S_longjmp(void *b, int v);
 /* pb.c */
 extern void S_pb_interp(ptr tc, void *bytecode);
 extern ptr *S_get_call_arena(ptr tc);
+
+/* Run-time translation of pb code to Wasm chunks (see "pbwasm.ss") is
+   supported for 32-bit, non-threaded Emscripten builds */
+# if defined(__EMSCRIPTEN__) && !defined(PTHREADS) && (ptr_bits == 32)
+#  define PBWASM
+extern void S_pbwasm_init(void);
+extern void S_pbwasm_note_code(ptr co);
+extern void S_pbwasm_note_copy(ptr copy, ptr co);
+# endif
 #endif
 
 #ifdef WIN32

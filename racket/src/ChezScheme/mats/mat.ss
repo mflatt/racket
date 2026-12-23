@@ -469,7 +469,7 @@
         (string-append "\"" (list->string (subst #\\ #\/ (string->list p))) "\"")
         p)))
 
-(module separate-eval-tools (separate-eval run-script separate-compile)
+(module separate-eval-tools (separate-eval run-script separate-compile run-process)
   (define (slurp ip)
     (with-output-to-string
       (lambda ()
@@ -478,41 +478,53 @@
             (unless (eof-object? c)
               (write-char c)
               (f)))))))
+  ;; Runs `cmd` with `write-input` to write its standard input, and
+  ;; returns its standard output and standard error as strings
+  (define (run-process cmd write-input)
+    (cond
+      [(embedded?)
+       ;; `open-process-ports` is not available, but `system` may be,
+       ;; so use files for input and output
+       (let ([in "testfile-process-in"] [out "testfile-process-out"] [err "testfile-process-err"])
+         (call-with-output-file in write-input 'replace)
+         (system (format "~a < ~a > ~a 2> ~a" cmd in out err))
+         (let ([slurp-file (lambda (f) (call-with-input-file f slurp))])
+           (values (slurp-file out) (slurp-file err))))]
+      [else
+       (let-values ([(to-stdin from-stdout from-stderr pid)
+                     (open-process-ports cmd
+                       (buffer-mode block)
+                       (native-transcoder))])
+         (write-input to-stdin)
+         (close-port to-stdin)
+         (let* ([stdout-stuff (slurp from-stdout)]
+                [stderr-stuff (slurp from-stderr)])
+           (close-port from-stdout)
+           (close-port from-stderr)
+           (values stdout-stuff stderr-stuff)))]))
   (define ($separate-eval who expr*)
-    (let-values ([(to-stdin from-stdout from-stderr pid)
-                  (open-process-ports (format "~a -q" (patch-exec-path *scheme*))
-                    (buffer-mode block)
-                    (native-transcoder))])
-      (pretty-print `(#%$enable-check-prelex-flags ,(#%$enable-check-prelex-flags)) to-stdin)
-      (for-each (lambda (expr) (pretty-print expr to-stdin)) expr*)
-      (close-port to-stdin)
-      (let* ([stdout-stuff (slurp from-stdout)]
-             [stderr-stuff (slurp from-stderr)])
-        (when (string=? stderr-stuff "")
-          (printf "$separate-eval command succeeded with\nSTDERR:\n~a\nSTDOUT:\n~a\nEND\n" stderr-stuff stdout-stuff))
-        (unless (string=? stderr-stuff "")
-          (printf "$separate-eval command failed with\nSTDERR:\n~a\nSTDOUT:\n~a\nEND\n" stderr-stuff stdout-stuff)
-          (errorf who "~a" stderr-stuff))
-        (close-port from-stdout)
-        (close-port from-stderr)
-        stdout-stuff)))
+    (let-values ([(stdout-stuff stderr-stuff)
+                  (run-process (format "~a -q" (patch-exec-path *scheme*))
+                    (lambda (to-stdin)
+                      (pretty-print `(#%$enable-check-prelex-flags ,(#%$enable-check-prelex-flags)) to-stdin)
+                      (for-each (lambda (expr) (pretty-print expr to-stdin)) expr*)))])
+      (when (string=? stderr-stuff "")
+        (printf "$separate-eval command succeeded with\nSTDERR:\n~a\nSTDOUT:\n~a\nEND\n" stderr-stuff stdout-stuff))
+      (unless (string=? stderr-stuff "")
+        (printf "$separate-eval command failed with\nSTDERR:\n~a\nSTDOUT:\n~a\nEND\n" stderr-stuff stdout-stuff)
+        (errorf who "~a" stderr-stuff))
+      stdout-stuff))
   (define (separate-eval . expr*) ($separate-eval 'separate-eval expr*))
   (define (run-script script)
-    (let-values ([(to-stdin from-stdout from-stderr pid)
-                  (open-process-ports
-                    (if (windows?)
+    (let-values ([(stdout-stuff stderr-stuff)
+                  (run-process
+                    (if (or (windows?) (embedded?))
                         (format "~a --script ~a" (patch-exec-path *scheme*) script)
                         script)
-                    (buffer-mode block)
-                    (native-transcoder))])
-      (close-port to-stdin)
-      (let* ([stdout-stuff (slurp from-stdout)]
-             [stderr-stuff (slurp from-stderr)])
-        (unless (string=? stderr-stuff "")
-          (errorf 'run-script "~a" stderr-stuff))
-        (close-port from-stdout)
-        (close-port from-stderr)
-        stdout-stuff)))
+                    (lambda (to-stdin) (void)))])
+      (unless (string=? stderr-stuff "")
+        (errorf 'run-script "~a" stderr-stuff))
+      stdout-stuff))
   (define separate-compile
     (case-lambda
       [(x) (separate-compile 'compile-file x)]
@@ -538,8 +550,12 @@
       (lambda () #t)
       (lambda () #f)))
 
+;; set to #t by "build.zuo" when running in a build that cannot
+;; start subprocesses, such as an Emscripten build running in Node
+(define *embedded* #f)
+
 (define embedded?
-  (lambda () #f))
+  (lambda () *embedded*))
 
 (define pb?
   (if (memq (machine-type) '(pb pb32l pb32b pb64l pb64b tpb tpb32l tpb32b tpb64l tpb64b))

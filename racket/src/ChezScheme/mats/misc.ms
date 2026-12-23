@@ -1559,7 +1559,7 @@
  )
 
 (mat source-directories
-  (equal? (separate-eval '(source-directories)) "(\".\")\n")
+  (or (embedded?) (equal? (separate-eval '(source-directories)) "(\".\")\n"))
   (equal? (parameterize ((source-directories (list "/a" ".")))
             (source-directories))
           '("/a" "."))
@@ -1778,6 +1778,22 @@
           #f)
 )
 
+(if (embedded?)
+;; no subprocesses, so just produce the expected errors
+(mat strip-fasl-file
+  (error?
+    (fasl-strip-options ratfink profile-source))
+  (error? ; not a string
+    (strip-fasl-file (fasl-strip-options profile-source) "testfile.so" (fasl-strip-options profile-source)))
+  (error? ; not a string
+    (strip-fasl-file "testfile.so" (fasl-strip-options profile-source) (fasl-strip-options profile-source)))
+  (error? ; not a fasl-strip-options object
+    (strip-fasl-file "testfile.so" "testfile.so" "testfile.so"))
+  (error? (errorf 'separate-eval "Exception: loading testfile-sff-4.so did not define library (testfile-sff-4)\n"))
+  (error? (errorf 'separate-eval "Exception in environment: loading testfile-sff-4.so did not define compile-time information for library (testfile-sff-4)\n"))
+  (error? (errorf 'separate-eval "Exception: loading testfile-sff-4.so did not define compile-time information for library (testfile-sff-4)\n"))
+  (error? (errorf 'separate-eval "Exception: loading testfile-sff-4.so did not define compile-time information for library (testfile-sff-4)\n"))
+)
 (mat strip-fasl-file
   (error?
     (fasl-strip-options ratfink profile-source))
@@ -2013,7 +2029,7 @@
       '(parameterize ([import-notify #t])
          (let ([x (with-output-to-string (lambda () (load-program "testfile-sff-4p.so")))])
            (printf "b = ~a, a = ~s\n" x (eval '(let () (import (testfile-sff-4)) a)))))))
-)
+))
 
 (mat $fasl-file-equal?
   (let ([fn (find-source "fatfib.ss")])
@@ -5365,6 +5381,36 @@
                          (if (= 3 (optimize-level))
                              '(lambda (x) (x))
                              '(lambda (x) (#3%$app x))))
+  )
+
+(mat enable-pbwasm
+  (and (memq (enable-pbwasm) '(#f always demand)) #t)
+  (parameterize ([enable-pbwasm 'always]) (eq? (enable-pbwasm) 'always))
+  (parameterize ([enable-pbwasm 'demand]) (eq? (enable-pbwasm) 'demand))
+  (parameterize ([enable-pbwasm #f]) (eq? (enable-pbwasm) #f))
+  (begin
+    (define (pbwasm-loop-test mode)
+      (parameterize ([enable-pbwasm mode])
+        ;; the inner procedure is called enough times to be translated on demand
+        (let ([f (eval '(lambda (n)
+                         (define (sum i acc)
+                           (if (fx= i 0) acc (sum (fx- i 1) (fx+ acc i))))
+                         (let loop ([j 0] [acc 0])
+                           (if (fx= j n) acc (loop (fx+ j 1) (fx+ acc (sum j 0)))))))])
+          (list (f 200) (f 200)))))
+    #t)
+  (equal? (pbwasm-loop-test #f) '(1333300 1333300))
+  (equal? (pbwasm-loop-test 'always) '(1333300 1333300))
+  (equal? (pbwasm-loop-test 'demand) '(1333300 1333300))
+  ;; chunk indices of translated code are reclaimed after the code is collected
+  (or (not (#%$pbwasm-supported?))
+      (let ([released (lambda () (cdr (assq 'released (#%$pbwasm-stats))))])
+        (parameterize ([enable-pbwasm 'always])
+          (let ([before (released)])
+            (do ([i 0 (fx+ i 1)]) ((fx= i 20)) ((eval `(lambda () ,i))))
+            (collect (collect-maximum-generation))
+            (eqv? ((eval '(lambda () 42))) 42)
+            (> (released) before)))))
   )
 
 (mat enable-unsafe-variable-reference

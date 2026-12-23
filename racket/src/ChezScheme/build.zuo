@@ -229,7 +229,10 @@
            token))
   
   (define (run-tests token name [vars vars])
-    (check-not-kernel-only)
+    ;; an Emscripten build is kernel-only, but it can run tests in Node
+    ;; when configured with `--emnodefs`
+    (unless (equal? (hash-ref config 'emNodefs "no") "yes")
+      (check-not-kernel-only))
     (build (find-target name
                         ((dynamic-require (at-source "mats/build.zuo") 'targets-at)
                          (make-at-dir (at-dir "mats"))
@@ -348,26 +351,14 @@
        [:target run ()
                 ,(lambda (token . args)
                    (cond
-                     [(equal? (hash-ref config 'exeSuffix "") ".html")
+                     [(emscripten-config? (lambda (k) (hash-ref config k #f)))
                       ;; must be an Emscripten build...
-                      (define jspi-flag
-                        ;; Some versions of Node need a flag to enable JSPI,
-                        ;; but the flag is an error where it's not needed
-                        (cond
-                          [(equal? (hash-ref config 'emSuspend "") "jspi")
-                           (define p (shell "node -p" (string->shell "typeof WebAssembly.Suspending")
-                                            (hash 'stdout 'pipe)))
-                           (define type (fd-read (hash-ref p 'stdout) eof))
-                           (fd-close (hash-ref p 'stdout))
-                           (process-wait (hash-ref p 'process))
-                           (if (glob-match? "undefined*" type)
-                               "--experimental-wasm-jspi"
-                               "")]
-                          [else ""]))
+                      (define-values (node node-args)
+                        (em-node-command (lambda (k) (hash-ref config k #f)) "scheme.js"))
                       (shell (build-shell "cd" (string->shell (at-dir "bin" m))
                                           "&&" (if (eq? 'unix (system-type)) "exec" "")
-                                          "node" jspi-flag "scheme.js"
-                                          (string-join (map string->shell args)))
+                                          (string->shell node)
+                                          (string-join (map string->shell (append node-args args))))
                              (hash 'exec? (eq? 'unix (system-type))))]
                      [else
                       (define t (find-target "run" (s-targets-at (make-at-dir (at-dir "s")) vars)))

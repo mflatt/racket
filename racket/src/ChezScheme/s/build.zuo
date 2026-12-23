@@ -108,7 +108,7 @@
         "cpcommonize.ss" "cpletrec.ss" "inspect.ss"
         "enum.ss" "io.ss" "read.ss" "primvars.ss" "syntax.ss" "costctr.ss" "expeditor.ss"
         "exceptions.ss" "pretty.ss" "env.ss"
-        "fasl.ss" "vfasl.ss" "pbchunk.ss" "reloc.ss" "pdhtml.ss" "strip.ss" "ftype.ss" "back.ss"))
+        "fasl.ss" "vfasl.ss" "pbchunk.ss" "pbwasm.ss" "reloc.ss" "pdhtml.ss" "strip.ss" "ftype.ss" "back.ss"))
 
 ;; Note: `raco cross` looks for this definition:
 (define macro-src-names
@@ -282,6 +282,8 @@
       (when ,(opt 'loadspd) (profile-load-data ,profile-dump-source))
       (when ,(opt 'loadbpd) (profile-load-data ,profile-dump-block))
       (generate-inspector-information ,(opt 'i))
+      ;; boot files are expected to be pbchunked, not translated on demand
+      (when (top-level-bound? 'enable-pbwasm) ((top-level-value 'enable-pbwasm) #f))
       (generate-allocation-counts ,(opt 'gac))
       (generate-instruction-counts ,(opt 'gic))
       (enable-safe-for-space-closures ,(opt 'sfs))

@@ -2,7 +2,9 @@
 (require "../makefiles/lib.zuo"
          "../makefiles/version.zuo"
          (only-in "../examples/build.zuo"
-                  [targets-at examples-targets-at]))
+                  [targets-at examples-targets-at])
+         (only-in "../s/build.zuo"
+                  [targets-at s-targets-at]))
 
 (provide-targets targets-at)
 
@@ -133,11 +135,21 @@
    'sfs "f"
 
    ;; c determines whether mat coverage (.covout) files are created
-   'c "f"))
+   'c "f"
+
+   ;; pw is the value to which enable-pbwasm is set: "f", "always", or "demand"
+   ;; ("" means "always" in an Emscripten build, otherwise the default)
+   'pw ""))
 
 ;; Other options to control the run:
 ;;
 ;;   noisy=t : don't redirect output to an ".out" file
+
+;; In an Emscripten build configured with `--emnodefs`, tests run in
+;; Node, and `embedded?` in "mat.ss" reports #t so that tests can skip
+;; things that the build cannot do, such as starting subprocesses.
+;; Tests that need C code compiled on the host, such as "foreign.ms",
+;; are skipped.
 
 (define one-test-option
   (hash 'o "3" 'eoc "f" 'name "simple"))
@@ -233,17 +245,30 @@
   (define opt (make-opt-lookup config default-options))
 
   (define m (lookup 'm))
+  (define emscripten? (emscripten-config? lookup))
 
   (define options-t (input-data-target 'options (relevant-config opt default-options)))
 
+  ;; With Emscripten, "foreign1.so" can be built as a side module
+  ;; if the executable supports `dlopen` and libffi:
+  (define foreign1? (or (not emscripten?)
+                        (and (equal? (lookup 'emDlopen) "yes")
+                             (equal? (lookup 'enablelibffi) "yes"))))
+
+  (define skipped-mat-names
+    (if foreign1?
+        '()
+        '("foreign")))
   (define mat-names
-    '(;; all tests
-      "primvars" "3" "4" "5_1" "5_2" "5_3" "5_4" "5_5"
-      "bytevector" "thread" "profile" "misc" "cp0" "cptypes"
-      "5_6" "5_7" "5_8" "6" "io" "format" "7"
-      "record" "hash" "enum" "8" "fx" "fl" "cfl"
-      "foreign" "ftype" "unix" "windows" "examples"
-      "ieee" "date" "exceptions" "oop"))
+    (filter
+     (lambda (name) (not (member name skipped-mat-names)))
+     '(;; all tests
+       "primvars" "3" "4" "5_1" "5_2" "5_3" "5_4" "5_5"
+       "bytevector" "thread" "profile" "misc" "cp0" "cptypes"
+       "5_6" "5_7" "5_8" "6" "io" "format" "7"
+       "record" "hash" "enum" "8" "fx" "fl" "cfl"
+       "foreign" "ftype" "unix" "windows" "examples"
+       "ieee" "date" "exceptions" "oop")))
 
   (define (conf-name opt)
     (~a (opt 'eval 'symbol) "-" (opt 'o 'integer) "-" (tf (opt 'spi)) "-" (tf (opt 'cp0)) "-" (tf (opt 'cis))))
@@ -403,9 +428,20 @@
       (release-minimum-generation (or ,(opt 'rmg 'integer) (release-minimum-generation)))
       (compile-interpret-simple ,(opt 'cis))
       (enable-cp0 ,(opt 'cp0))
-      (set! *scheme* ,(path->complete-path (at-dir "../bin" m (.exe "scheme"))))
+      (set! *scheme* ,(if emscripten?
+                          ;; a command to run in Node
+                          (let ([l (em-node-command lookup (path->complete-path
+                                                            (at-dir "../bin" m "scheme.js")))])
+                            (apply build-shell (map string->shell (cons (car l) (cadr l)))))
+                          (path->complete-path (at-dir "../bin" m (.exe "scheme")))))
       (set! *mats-dir* ,(path->complete-path (at-source ".")))
       (set! $cat_flush ,(path->complete-path cat_flush.exe))
+      (set! *embedded* ,emscripten?)
+      ,@(let ([pw (opt 'pw 'raw)])
+          (cond
+            [(equal? pw "") (if emscripten? '((enable-pbwasm 'always)) '())]
+            [(equal? pw "f") '((enable-pbwasm #f))]
+            [else `((enable-pbwasm ',(string->symbol pw)))]))
       (current-eval ,(opt 'eval 'symbol))
       (when ,(opt 'c) (coverage-table (load-coverage-files ,@covin-files)))))
 
@@ -501,9 +537,25 @@
                      (build-path report-dir (~a "errors-" conf))
                      :truncate)
     (define diff-out (build-path report-dir (~a "report-" conf)))
+    (define expected-file
+      (cond
+        [(null? skipped-mat-names) experr-file]
+        [else
+         ;; drop expected output for skipped mat files
+         (define skipped? (lambda (line)
+                            (ormap (lambda (name) (glob-match? (~a name ".mo:*") line))
+                                   skipped-mat-names)))
+         (define path (build-path dir (~a "experr-" conf)))
+         ;; splitting and joining on "\n" preserves the file's newline convention
+         (display-to-file (string-join (filter (lambda (line) (not (skipped? line)))
+                                               (file->lines experr-file))
+                                       "\n")
+                          path
+                          :truncate)
+         path]))
     (define diff-status
       (diff (build-path report-dir (~a "errors-" conf))
-            experr-file
+            expected-file
             diff-out))
     (when (opt 'c 'boolean)
       (combine/report-coverage dir (eq? report-mode 'report-diff)))
@@ -617,10 +669,19 @@
                            .mos))
               ,deps])
 
+  ;; Some tests need "machine.def", which is normally created in
+  ;; "../s" as part of the build, but a kernel-only Emscripten build
+  ;; has to create it for the tests
+  (define machine.def (at-dir "../s/machine.def"))
+
   (define all-deps
     `(,mat.so
+      ,@(if emscripten? (list machine.def) '())
       ,build-examples-stamp
-      ,prettytest.ss ,foreign1.so ,cat_flush.exe
+      ,prettytest.ss
+      ,@(if foreign1? (list foreign1.so) '())
+      ;; a program to run as a subprocess, which is not possible with Emscripten:
+      ,@(if emscripten? '() (list cat_flush.exe))
       ,@(map at-source '("m4test.in" "m4test.out" "freq.in" "freq.out"
                                      "oop.ss" "ftype.h" "ht.ss"))))
 
@@ -731,13 +792,22 @@
                                  (compile-file ,mat.ss ,path))
                                '()))]
 
-       ,(mo-depend '("foreign.mo" "thread.mo") (list foreign1.so))
+       ,(mo-depend '("foreign.mo" "thread.mo") (if foreign1? (list foreign1.so) '()))
        ,(mo-depend '("examples.mo") (list (at-source "m4test.in") (at-source "m4test.out")
                                           (at-source "freq.in") (at-source "freq.out")
                                           build-examples-stamp))
        ,(mo-depend '("6.mo" "bytevector.mo" "io.mo") (list prettytest.ss))
-       ,(mo-depend '("unix.mo" "io.mo" "6.mo") (list cat_flush.exe))
+       ,(mo-depend '("unix.mo" "io.mo" "6.mo") (if emscripten? '() (list cat_flush.exe)))
        ,(mo-depend '("oop.mo") (list (at-source "oop.ss")))
+       ,(mo-depend '("primvars.mo" "record.mo") (if emscripten? (list machine.def) '()))
+       ,@(if emscripten?
+             `([:target ,machine.def ()
+                        ,(lambda (path token)
+                           (mkdir-p (at-dir "../s"))
+                           (build (find-target machine.def
+                                               (s-targets-at (make-at-dir (at-dir "../s")) vars))
+                                  token))])
+             '())
        ,(mo-depend '("ftype.mo") (list (at-source "ftype.h")))
        ,(mo-depend '("hash.mo") (list (at-source "ht.ss")))
 
@@ -760,6 +830,8 @@
                    (c-compile foreign1.so foreign-srcs
                               (let* ([config (config-merge config 'CPPFLAGS (or (lookup 'mdinclude) ""))]
                                      [config (config-merge config 'CFLAGS (or (lookup 'mdcflags) ""))]
+                                     ;; libraries such as libffi are linked into the main module:
+                                     [config (if emscripten? (hash-set config 'LIBS "") config)]
                                      [config (if (eq? 'windows (hash-ref (runtime-env) 'toolchain-type))
                                                  (config-merge (config-merge config 'LDFLAGS (build-shell "/LD" "/MD"))
 							       'CFLAGS "/Ox")

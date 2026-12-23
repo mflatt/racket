@@ -36,6 +36,245 @@ void Sregister_pbchunks(void **add_chunks, int start_index, int end_index) {
   memcpy((void **)chunks + start_index, add_chunks, (end_index - start_index) * sizeof(void*));
 }
 
+#ifdef PBWASM
+/* Support for chunks that are compiled to Wasm at run time (see
+   "pbwasm.ss"): compile and instantiate a module that imports the
+   executable's memory and function table, add each exported function
+   `f<i>` to the table, and register the functions as chunks. */
+# include <emscripten.h>
+
+/* A `pb-chunk` instruction has a 16-bit chunk index */
+# define PBWASM_MAX_CHUNKS 0x10000
+
+/* A `pb-count` instruction at the start of a code object counts in
+   its 24-bit payload; when the count reaches the threshold, the code
+   object is reported to Scheme for translation, and the payload is
+   set to `PBWASM_COUNT_DONE` */
+# define PBWASM_HOT_THRESHOLD 0
+# define PBWASM_COUNT_DONE 0xFFFFFF
+/* Number of hot code objects that can be reported between events */
+# define PBWASM_HOT_MAX 256
+
+/* Initial value of `enable-pbwasm`: 0 = #f, 1 = always, 2 = demand */
+# ifndef PBWASM_INITIAL_MODE
+#  define PBWASM_INITIAL_MODE 0
+# endif
+
+/* Instantiates a module and puts its functions in the table: `slots`
+   has one entry per function, either an existing table slot to reuse
+   or -1 to grow the table, and the slot used is written back */
+EM_JS(int, pbwasm_instantiate, (const void *bytes, int len, int count, int *slots), {
+  try {
+    var m = new WebAssembly.Module(HEAPU8.subarray(bytes, bytes + len));
+    var inst = new WebAssembly.Instance(m, { e: { m: wasmMemory, t: wasmTable } });
+    for (var i = 0; i < count; i++) {
+      var slot = HEAP32[(slots >> 2) + i];
+      var f = inst.exports["f" + i];
+      if (slot < 0)
+        HEAP32[(slots >> 2) + i] = wasmTable.grow(1, f);
+      else
+        wasmTable.set(slot, f);
+    }
+    return 0;
+  } catch (e) {
+    err("pbwasm: " + e);
+    return -1;
+  }
+});
+
+/* Clears a table slot, so that its module can be reclaimed once all
+   of its functions are gone */
+EM_JS(void, pbwasm_clear_slot, (int slot), {
+  wasmTable.set(slot, null);
+});
+
+/* When enabled, new code objects are recorded (weakly) so that
+   Scheme code can translate them later. */
+static ptr pbwasm_pending;
+static int pbwasm_recording;
+
+/* Hot code objects reported by `pb-count`; since the interpreter
+   cannot allocate, they're stored in a preallocated vector */
+static ptr pbwasm_hot, pbwasm_hot_pending_id;
+static int pbwasm_hot_count;
+
+/* A copy of a code object that is made by `$instantiate-code-object`
+   (for a foreign callable) has the original's `pb-chunk` instructions,
+   so the original must be retained while a copy is reachable;
+   otherwise, the original's chunk index could be released and reused.
+   Each element of `pbwasm_copies` is an ephemeron pair that maps a
+   copy to its original. */
+static ptr pbwasm_copies;
+static iptr pbwasm_copies_fuel;
+
+static ptr S_pbwasm_take_pending(ptr record);
+static ptr S_pbwasm_take_hot(void);
+static ptr S_pbwasm_install(ptr bv, ptr out);
+static ptr S_pbwasm_release(ptr index);
+static ptr S_pbwasm_available(void);
+
+/* Chunk indices that were used for run-time chunks and then released,
+   kept as a stack; the table slot for a released index stays in
+   `chunks` for reuse */
+static int *pbwasm_free;
+static int pbwasm_free_count;
+/* Chunk indices below this one belong to chunks registered by other
+   means, such as pbchunk boot files */
+static int pbwasm_first_index = -1;
+static int S_pbwasm_initial_mode(void);
+
+void S_pbwasm_init(void) {
+  S_protect(&pbwasm_pending);
+  pbwasm_pending = Snil;
+  S_protect(&pbwasm_copies);
+  pbwasm_copies = Snil;
+  S_protect(&pbwasm_hot);
+  pbwasm_hot = S_vector(PBWASM_HOT_MAX);
+  S_protect(&pbwasm_hot_pending_id);
+  pbwasm_hot_pending_id = S_intern((const unsigned char *)"$pbwasm-hot-pending");
+  Sforeign_symbol("(cs)pbwasm_install", (void *)S_pbwasm_install);
+  Sforeign_symbol("(cs)pbwasm_take_pending", (void *)S_pbwasm_take_pending);
+  Sforeign_symbol("(cs)pbwasm_take_hot", (void *)S_pbwasm_take_hot);
+  Sforeign_symbol("(cs)pbwasm_release", (void *)S_pbwasm_release);
+  Sforeign_symbol("(cs)pbwasm_available", (void *)S_pbwasm_available);
+  Sforeign_symbol("(cs)pbwasm_initial_mode", (void *)S_pbwasm_initial_mode);
+}
+
+static int S_pbwasm_initial_mode(void) {
+  return PBWASM_INITIAL_MODE;
+}
+
+/* Called by the interpreter, so it must not allocate. Returns 0 if
+   there's no room to record `co`, in which case it will be reported
+   again on a later call. */
+static int pbwasm_note_hot(ptr tc, ptr co) {
+  if (pbwasm_hot_count == PBWASM_HOT_MAX)
+    return 0;
+  SETVECTIT(pbwasm_hot, pbwasm_hot_count, co);
+  pbwasm_hot_count++;
+  S_set_symbol_value(pbwasm_hot_pending_id, Strue);
+  SOMETHINGPENDING(tc) = Strue;
+  return 1;
+}
+
+/* Returns a list of hot code objects reported since the last call. */
+static ptr S_pbwasm_take_hot(void) {
+  ptr l = Snil;
+  while (pbwasm_hot_count > 0) {
+    pbwasm_hot_count--;
+    l = Scons(Svector_ref(pbwasm_hot, pbwasm_hot_count), l);
+    SETVECTIT(pbwasm_hot, pbwasm_hot_count, Sfalse);
+  }
+  return l;
+}
+
+void S_pbwasm_note_code(ptr co) {
+  if (pbwasm_recording)
+    pbwasm_pending = S_weak_cons(co, pbwasm_pending);
+}
+
+void S_pbwasm_note_copy(ptr copy, ptr co) {
+  /* An entry is needed only if `co` has been translated, but copies
+     are rare enough to record them all */
+
+  /* drop entries for unreachable copies, amortized over additions */
+  if (pbwasm_copies_fuel <= 0) {
+    ptr l = pbwasm_copies, prev = Snil;
+    iptr count = 0;
+    while (l != Snil) {
+      if (Scar(Scar(l)) == Sbwp_object) {
+        if (prev == Snil)
+          pbwasm_copies = Scdr(l);
+        else
+          SETCDR(prev, Scdr(l));
+      } else {
+        prev = l;
+        count++;
+      }
+      l = Scdr(l);
+    }
+    pbwasm_copies_fuel = count + 1;
+  }
+  pbwasm_copies_fuel--;
+
+  pbwasm_copies = Scons(S_ephemeron_cons_in(0, copy, co), pbwasm_copies);
+}
+
+/* Returns the recorded code objects and starts or stops recording. */
+static ptr S_pbwasm_take_pending(ptr record) {
+  ptr l = pbwasm_pending;
+  pbwasm_pending = Snil;
+  pbwasm_recording = (record != Sfalse);
+  return l;
+}
+
+/* Takes a bytevector containing a Wasm module and a bytevector with
+   room for one 32-bit integer per exported chunk function. Fills the
+   second bytevector with the chunk index of each function and returns
+   0, or returns -1 on failure. */
+static ptr S_pbwasm_install(ptr bv, ptr out) {
+  int count = (int)(Sbytevector_length(out) / 4);
+  int *indices = (int *)Sbytevector_data(out);
+  int *slots, i, reused, fresh, start;
+
+  if (pbwasm_first_index < 0)
+    pbwasm_first_index = num_chunks;
+
+  reused = (count < pbwasm_free_count) ? count : pbwasm_free_count;
+  fresh = count - reused;
+  start = num_chunks;
+  if (start + fresh > PBWASM_MAX_CHUNKS)
+    return Sfixnum(-1);
+
+  /* choose indices: released ones first, then new ones */
+  slots = malloc(sizeof(int) * count);
+  for (i = 0; i < reused; i++) {
+    indices[i] = pbwasm_free[pbwasm_free_count - 1 - i];
+    slots[i] = (int)(uptr)chunks[indices[i]];
+  }
+  for (i = reused; i < count; i++) {
+    indices[i] = start + (i - reused);
+    slots[i] = -1;
+  }
+
+  if (pbwasm_instantiate(Sbytevector_data(bv), (int)Sbytevector_length(bv), count, slots) != 0) {
+    free(slots);
+    return Sfixnum(-1);
+  }
+
+  pbwasm_free_count -= reused;
+  for (i = 0; i < reused; i++)
+    chunks[indices[i]] = (chunk_t)(uptr)slots[i];
+  if (fresh > 0)
+    Sregister_pbchunks((void **)(slots + reused), start, start + fresh);
+
+  free(slots);
+  return Sfixnum(0);
+}
+
+/* Releases a chunk index whose code object is gone, so that it can be
+   used again. */
+static ptr S_pbwasm_release(ptr index) {
+  int i = (int)Sfixnum_value(index);
+
+  if ((pbwasm_first_index < 0) || (i < pbwasm_first_index) || (i >= num_chunks))
+    return Sfalse;
+
+  if (!pbwasm_free)
+    pbwasm_free = malloc(sizeof(int) * PBWASM_MAX_CHUNKS);
+  pbwasm_free[pbwasm_free_count++] = i;
+  pbwasm_clear_slot((int)(uptr)chunks[i]);
+
+  return Strue;
+}
+
+/* Returns the number of chunk indices that remain available. */
+static ptr S_pbwasm_available(void) {
+  return Sfixnum((num_chunks < PBWASM_MAX_CHUNKS ? PBWASM_MAX_CHUNKS - num_chunks : 0)
+                 + pbwasm_free_count);
+}
+#endif
+
 #if 0
 # define TRACE(print, record) print
 #elif 0
@@ -492,6 +731,22 @@ void S_pb_interp(ptr tc, void *bytecode) {
     case pb_chunk:
       next_ip = TO_VOIDP((chunks[INSTR_ii_high(instr)])(ms, TO_PTR(ip), INSTR_ii_low(instr)));
       break;
+#ifdef pb_count /* not defined when bootstrapping from older "boot/pb" files */
+    case pb_count:
+# ifdef PBWASM
+      {
+        uptr n = (uptr)instr >> 8;
+        if (n < PBWASM_HOT_THRESHOLD)
+          *ip = instr + 0x100;
+        else if (n != PBWASM_COUNT_DONE) {
+          /* the instruction is at the start of the code object */
+          if (pbwasm_note_hot(tc, (ptr)((uptr)TO_PTR(ip) - code_data_disp)))
+            *ip = (instruction_t)((PBWASM_COUNT_DONE << 8) | pb_count);
+        }
+      }
+# endif
+      break;
+#endif
     default:
       S_error_abort("illegal pb instruction");
       break;

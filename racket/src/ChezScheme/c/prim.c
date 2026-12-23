@@ -271,6 +271,9 @@ static void s_instantiate_code_object(void) {
     }
 
     for (i = 0; i < CODELEN(old); i++) CODEIT(new,i) = CODEIT(old,i);
+#ifdef PBWASM
+    S_pbwasm_note_copy(new, old);
+#endif
 
     m = RELOCSIZE(newreloc);
     a = 0;

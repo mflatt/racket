@@ -1089,18 +1089,10 @@
           "testfile-3.so"
           "testfile-4.so"
           "testfile-5.ss"))
-      (let-values ([(to-stdin from-stdout from-stderr pid)
-                    (open-process-ports
-                      (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
-                      (buffer-mode block)
-                      (native-transcoder))])
-        (close-output-port to-stdin)
-        (let ([out (get-string-all from-stdout)]
-              [err (get-string-all from-stderr)])
-          (close-input-port from-stdout)
-          (close-input-port from-stderr)
-          (unless (eof-object? err) (error 'bootfile-test1 err))
-          out)))
+      (let-values ([(out err) (run-process (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
+                                           (lambda (to-stdin) (void)))])
+        (unless (string=? err "") (error 'bootfile-test1 err))
+        out))
     "hello 1\nhello 2\nhello 3\nhello 4\nhello 5\n")
   (equal?
     (begin
@@ -1110,19 +1102,10 @@
            (library (B) (export b) (import (A) (scheme)) (define b (list a 'captain))))
          "testfile-libs.so")
         (make-boot-file "testfile.boot" '("petite") "testfile-libs.so"))
-      (let-values ([(to-stdin from-stdout from-stderr pid)
-                    (open-process-ports
-                      (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
-                      (buffer-mode block)
-                      (native-transcoder))])
-        (pretty-print '(let () (import (B)) (printf "~s\n" b)) to-stdin)
-        (close-output-port to-stdin)
-        (let ([out (get-string-all from-stdout)]
-              [err (get-string-all from-stderr)])
-          (close-input-port from-stdout)
-          (close-input-port from-stderr)
-          (unless (eof-object? err) (error 'bootfile-test1 err))
-          out)))
+      (let-values ([(out err) (run-process (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
+                                           (lambda (to-stdin) (pretty-print '(let () (import (B)) (printf "~s\n" b)) to-stdin)))])
+        (unless (string=? err "") (error 'bootfile-test1 err))
+        out))
     "(aye captain)\n")
   (equal?
     (let ([would-be-scheme (find-source (format "..~abin~a~a~ascheme~a" 
@@ -1140,18 +1123,10 @@
           "testfile-3.ss"
           "testfile-4.ss"
           "testfile-5.so"))
-      (let-values ([(to-stdin from-stdout from-stderr pid)
-                    (open-process-ports
-                      (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
-                      (buffer-mode block)
-                      (native-transcoder))])
-        (close-output-port to-stdin)
-        (let ([out (get-string-all from-stdout)]
-              [err (get-string-all from-stderr)])
-          (close-input-port from-stdout)
-          (close-input-port from-stderr)
-          (unless (eof-object? err) (error 'bootfile-test2 err))
-          out)))
+      (let-values ([(out err) (run-process (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
+                                           (lambda (to-stdin) (void)))])
+        (unless (string=? err "") (error 'bootfile-test2 err))
+        out))
     "hello 1\nhello 2\nhello 3\nhello 4\nhello 5\n")
   ; regression test to verify that we can evaluate a foreign-callable form inside the procedure to
   ; which scheme-start is set, which was failing because its relocation information was discarded
@@ -1172,18 +1147,10 @@
              (let ([x 0])
                (printf "~s\n" (foreign-callable (lambda () (set! x (+ x 1)) x) () void))))))
       (make-boot-file "testfile.boot" '("petite") "testfile.ss")
-      (let-values ([(to-stdin from-stdout from-stderr pid)
-                    (open-process-ports
-                      (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
-                      (buffer-mode block)
-                      (native-transcoder))])
-        (close-output-port to-stdin)
-        (let ([out (get-string-all from-stdout)]
-              [err (get-string-all from-stderr)])
-          (close-input-port from-stdout)
-          (close-input-port from-stderr)
-          (unless (eof-object? err) (error 'bootfile-test2 err))
-          out)))
+      (let-values ([(out err) (run-process (format "~a -b ./testfile.boot -q" (patch-exec-path *scheme*))
+                                           (lambda (to-stdin) (void)))])
+        (unless (string=? err "") (error 'bootfile-test2 err))
+        out))
     "#<code>\n"))
   ;; make sure an error from a boot file exits with a non-0 exit code
   (not (equal?

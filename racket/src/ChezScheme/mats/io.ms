@@ -4799,6 +4799,7 @@
     #t)
 )
 
+(unless (embedded?) ; no subprocesses
 (mat open-process-ports ; see also unix.ms (mat nonblocking ...)
   (begin
     (define ($check-port p xput-port? bt-port?)
@@ -5060,7 +5061,7 @@
         (close-port to-stdin)
         (close-port from-stdout)
         (close-port from-stderr))))
-)
+))
 
 (mat to-fold-or-not-to-fold
   (begin
