@@ -540,28 +540,39 @@
                            (alert (~a "checking boot files for " m " against pb"))
                            (define pb-dir (at-dir ".." "pb"))
                            (mkdir-p pb-dir)
-                           (define cross? #t)
+                           ;; an Emscripten build's compiler is `emcc`, so configure pb
+                           ;; for the build machine, the same as for cross compilation,
+                           ;; but without Emscripten's library flags
+                           (define em? (emscripten-config? (lambda (k) (hash-ref config k #f))))
                            (define Mf-config
                              (cond
-                               [(string=? (hash-ref config 'crossCompile "no") "yes")
+                               [(or (string=? (hash-ref config 'crossCompile "no") "yes")
+                                    em?)
                                 (apply shell/wait
-                                       (list* (build-raw-path (at-source ".") "configure")
+                                       (list* (path->complete-path (build-raw-path (at-source ".") "configure"))
                                               "--nomakefile"
                                               "--pb"
                                               (~a "--x86-64-v" x86-64-level)
                                               (string->shell
                                                (~a  "--sessionkey="
                                                     (hash-ref config 'sessionKey "")))
-                                              (filter (lambda (x) x)
-                                                      (map (lambda (key arg)
-                                                             (let ((val (hash-ref config key "")))
-                                                               (and (not (string=? val ""))
-                                                                    (string->shell
-                                                                     (~a arg "=" val)))))
-                                                           '(ZUO zlibLib LZ4Lib STEXLIB
-                                                            CC_FOR_BUILD CFLAGS_FOR_BUILD)
-                                                           '("ZUO" "ZLIB" "LZ4" "STEXLIB"
-                                                             "CC" "CFLAGS")))))
+                                              (append
+                                               (filter (lambda (x) x)
+                                                       (map (lambda (key arg)
+                                                              (let ((val (hash-ref config key "")))
+                                                                (and (not (string=? val ""))
+                                                                     (string->shell
+                                                                      (~a arg "=" val)))))
+                                                            (if em?
+                                                                '(ZUO STEXLIB CC_FOR_BUILD CFLAGS_FOR_BUILD)
+                                                                '(ZUO zlibLib LZ4Lib STEXLIB
+                                                                  CC_FOR_BUILD CFLAGS_FOR_BUILD))
+                                                            (if em?
+                                                                '("ZUO" "STEXLIB" "CC" "CFLAGS")
+                                                                '("ZUO" "ZLIB" "LZ4" "STEXLIB"
+                                                                  "CC" "CFLAGS"))))
+                                               ;; configure creates "pb" in the current directory
+                                               (list (hash 'dir (at-dir ".."))))))
                                 (build-path pb-dir "Mf-config")]
                                [else (at-dir "Mf-config")]))
                            (define old-config (map (lambda (s) (string-trim (string-trim s "\r")))

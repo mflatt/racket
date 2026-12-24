@@ -63,6 +63,14 @@ typedef void *s_thread_rv_t;
 #define s_thread_return return NULL
 #define s_thread_self() pthread_self()
 #define s_thread_equal(t1, t2) pthread_equal(t1, t2)
+#if defined(__EMSCRIPTEN__) && (defined(EMSCRIPTEN_JSPI) || !defined(WASM32))
+/* see "thread.c" */
+# define EM_REAP_THREADS
+extern int S_em_pthread_create(pthread_t *thread, pthread_attr_t *attr, void *(*start_routine)(void *), void *arg);
+# define S_PTHREAD_CREATE S_em_pthread_create
+#else
+# define S_PTHREAD_CREATE pthread_create
+#endif
 static inline int s_thread_create(void *(* start_routine)(void *), void *arg) {
   pthread_attr_t attr; size_t stacksize; pthread_t thread; int status;
 
@@ -77,7 +85,7 @@ static inline int s_thread_create(void *(* start_routine)(void *), void *arg) {
   pthread_attr_getstacksize(&attr, &stacksize);
   if (stacksize < WANT_MIN_STACK_SIZE)
     pthread_attr_setstacksize(&attr, WANT_MIN_STACK_SIZE);
-  status = pthread_create(&thread, &attr, start_routine, arg);
+  status = S_PTHREAD_CREATE(&thread, &attr, start_routine, arg);
   pthread_attr_destroy(&attr);
   return status;
 }

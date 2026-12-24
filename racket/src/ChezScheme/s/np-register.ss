@@ -1,5 +1,8 @@
 (define-syntax architecture
-  (let ([fn (format "~a.ss" (constant architecture))])
+  (let ([fn (format "~a.ss" (constant-case architecture
+                               ;; wasm32 uses pb instructions as its assembly; see "wasm32-gen.ss"
+                               [(wasm32) 'pb]
+                               [else (constant architecture)]))])
     (with-source-path 'architecture fn
       (lambda (fn)
         (let* ([p ($open-file-input-port 'include fn)]

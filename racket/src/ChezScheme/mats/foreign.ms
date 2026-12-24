@@ -254,7 +254,7 @@
       (error? (load-shared-object 3))
     )
    ]
-  [(pb pb32l pb32b pb64l pb64b tpb tpb32l tpb32b tpb64l tpb64b)
+  [(pb pb32l pb32b pb64l pb64b tpb tpb32l tpb32b tpb64l tpb64b wasm32 twasm32)
    (mat load-shared-object
      (file-exists? foreign1.so)
      (begin (load-shared-object foreign1.so) #t)
@@ -3655,7 +3655,7 @@
         [(i3osx ti3osx a6osx ta6osx ppc32osx tppc32osx arm64osx tarm64osx
                 a6ios ta6ios arm64ios tarm64ios)
          '(load-shared-object "libc.dylib")]
-        [(pb pb32l pb32b pb64l pb64b tpb tpb32l tpb32b tpb64l tpb64b)
+        [(pb pb32l pb32b pb64l pb64b tpb tpb32l tpb32b tpb64l tpb64b wasm32 twasm32)
          (if (embedded?)
              '(load-shared-object #f) ; C library is part of the executable
              '(let ([try-load (lambda (path)
@@ -4126,6 +4126,13 @@
   (error? (foreign-callable __collect_safe (lambda () #f) () wstring))
   (begin
     (define $can-collect-safe? (and (threaded?) (foreign-procedure "(cs)collect_safe_supported" () boolean)))
+    ;; whether a callable works in a thread that is created by C code;
+    ;; for an Emscripten build that uses libffi, a callable works only
+    ;; in the thread that created it
+    (define ($can-call-from-unknown-thread?)
+      (and ($can-collect-safe?)
+           (or (not (embedded?))
+               (and (memq (machine-type) '(wasm32 twasm32)) #t))))
     (define-ftype thread-callback-T (function __collect_safe (double) double))
     (define (call-with-thread-callback cb-proc proc)
       (let* ([exception #f]
@@ -4159,7 +4166,7 @@
           call-in-unknown-thread-1))
     (define call-in-unknown-thread-3
       ;; Call in a truly unknown thread:
-      (if (and (threaded?) ($can-collect-safe?))
+      (if (and (threaded?) ($can-call-from-unknown-thread?))
           (let ([call (foreign-procedure "call_in_unknown_thread"
                                          ((* thread-callback-T) double int boolean boolean)
                                          double)])
@@ -4172,7 +4179,7 @@
       ;; In an truly unknown thread, but also using `__collect_safe` to
       ;; deactivate the current thread instead of using `Sdeactivate_thread`
       ;; within the foreign function:
-      (if (and (threaded?) ($can-collect-safe?))
+      (if (and (threaded?) ($can-call-from-unknown-thread?))
           (let ([call (foreign-procedure __collect_safe "call_in_unknown_thread"
                                          ((* thread-callback-T) double int boolean boolean)
                                          double)])
@@ -4238,7 +4245,7 @@
   ;; doesn't use a huge amount of memory --- that is, that some of the
   ;; threads trigger a GC
   (or (not (threaded?))
-      (not ($can-collect-safe?))
+      (not ($can-call-from-unknown-thread?))
       (let ([old-max (maximum-memory-bytes)])
         (let ([call (foreign-procedure __collect_safe
                                        "call_in_many_unknown_threads" (uptr int int)

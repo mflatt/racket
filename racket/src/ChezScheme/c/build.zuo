@@ -67,6 +67,9 @@
       [(glob-match? "pb*" arch)
        (cons "PORTABLE_BYTECODE"
              "pb.c")]
+      [(string=? arch "wasm32")
+       (cons "WASM32"
+             "pb.c")]
       [else (error "unrecognized arch")]))
   (define cpu (car cpu+arch.c))
   (define arch.c (cdr cpu+arch.c))
@@ -74,7 +77,7 @@
   (define c-config-file
     (at-dir "config.h"))
   (define c-config-keys
-    '(disablecurses disablex11 enablelibffi emDlopen emNodefs alwaysUseBootFile preloadBootFiles relativeBootFiles
+    '(disablecurses disablex11 enablelibffi emDlopen emSuspend emNodefs alwaysUseBootFile preloadBootFiles relativeBootFiles
                     InstallBin InstallLib))
 
   ;; sources for "kernel.o":
@@ -135,6 +138,18 @@
   (define em-nodefs (and emscripten?
                          (equal? (lookup 'emNodefs) "yes")
                          (at-source "em-nodefs.js")))
+  ;; replacements for parts of Emscripten's JavaScript library:
+  (define em-js-libs
+    (if emscripten?
+        (append
+         (if (equal? (lookup 'emDlopen) "yes")
+             (list (at-source "em-dlopen.js"))
+             '())
+         (if (and (equal? (lookup 'enablelibffi) "yes")
+                  (glob-match? "t*" m))
+             (list (at-source "em-table.js"))
+             '()))
+        '()))
 
   (define main-src-files
     (if emscripten?
@@ -249,7 +264,8 @@
 
      [:target ,exe (,kernel-dep ,@main-objs ,@res-deps ,@preload-files ,(at-source "mingw.zuo")
                           ,@(if emscripten? (list em-page em-node) '())
-                          ,@(if em-nodefs (list em-nodefs) '()))
+                          ,@(if em-nodefs (list em-nodefs) '())
+                          ,@em-js-libs)
               ,(lambda (path token)
                  (mkdir-p (path-only path))
                  ;; For Emscripten, link to a self-contained ".js" file that
@@ -276,6 +292,11 @@
                                                           'LDFLAGS
                                                           (build-shell "--pre-js" (string->shell em-node)))
                                             config)]
+                                [config (config-merge config
+                                                      'LDFLAGS
+                                                      (string-join
+                                                       (map (lambda (js) (build-shell "--js-library" (string->shell js)))
+                                                            em-js-libs)))]
                                 [config (if em-nodefs
                                             (config-merge config
                                                           'LDFLAGS
@@ -476,6 +497,11 @@
                                   "#define ENABLE_LIBFFI"))
                        (line (and (equal? (hash-ref config 'emDlopen #f) "yes")
                                   "#define EMSCRIPTEN_DLOPEN"))
+                       (line (and (equal? (hash-ref config 'emSuspend #f) "jspi")
+                                  "#define EMSCRIPTEN_JSPI"))
+                       (line (and (hash-ref config 'emSuspend #f)
+                                  (not (equal? (hash-ref config 'emSuspend #f) ""))
+                                  "#define EMSCRIPTEN_SUSPEND"))
                        (line (and (not (for-windows? config))
                                   (or (and (equal? (hash-ref config 'relativeBootFiles #f) "yes")
                                            (let* ([bin (hash-ref config 'InstallBin #f)]

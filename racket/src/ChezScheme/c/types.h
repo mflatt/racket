@@ -388,6 +388,12 @@ typedef struct {
   }\
 }
 #define deactivate_thread(tc) deactivate_thread_signal_collect(tc, 1) 
+#ifdef WASM32
+/* catch up with WebAssembly functions released by a collection: see "pb.c" */
+# define WASM32_REACTIVATED() S_wasm32_reactivated()
+#else
+# define WASM32_REACTIVATED() do {} while (0)
+#endif
 #define reactivate_thread(tc) {\
   if (!ACTIVE(tc)) {\
     tc_mutex_acquire();                         \
@@ -395,7 +401,8 @@ typedef struct {
      FIX(UNFIX(SYMVAL(S_G.active_threads_id)) + 1));\
     Sunlock_object(CP(tc));\
     ACTIVE(tc) = 1;\
-    tc_mutex_release()\
+    tc_mutex_release();\
+    WASM32_REACTIVATED();\
   }\
 }
 

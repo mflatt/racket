@@ -25,6 +25,14 @@
 
   (define track-dynamic-closure-counts ($make-thread-parameter #f (lambda (x) (and x #t))))
 
+  ;; For wasm32, records the registers that are live at each `jump`
+  ;; (keyed by its live-info) from when the registers are dropped from
+  ;; the `jump` form until instruction selection
+  (define wasm32-jump-live-regs
+    (constant-case architecture
+      [(wasm32) ($make-thread-parameter #f)]
+      [else #f]))
+
   (define track-static-closure-counts
     ($make-thread-parameter
       #f
@@ -8633,6 +8641,10 @@
             (set! funcrel* (cons stuff funcrel*))
             (cons reloc stuff))))
 
+      (constant-case architecture
+        [(wasm32) (include "wasm32-gen.ss")]
+        [else (define wasm32-finish-code! (lambda (func*) (void)))])
+
       ;; If unaligned integer access is not allowed, then we may need to
       ;; add nops to ensure that return-address data is word-aligned
       (define aligned?
@@ -8992,6 +9004,7 @@
              (for-each local-label-func-set! l* func*)
              (let ([ptrace* (map CaseLambdaExpr le* func*)])
                (for-each resolve-funcrel! funcrel*)
+               (wasm32-finish-code! func*)
                (when aop
                  (fprintf aop "output of np-generate-code (assembly):\n")
                  (for-each (lambda (ptrace) (ptrace aop)) ptrace*)
@@ -9938,7 +9951,13 @@
                          (ctci-rpi*-set! ctci (cons (make-ctrpi rpl src sexpr mask) (ctci-rpi* ctci))))))]))))
           (Pred : Pred (ir) -> Pred ())
           (Tail : Tail (ir) -> Tail ()
-            [(jump ,live-info ,[t] (,var* ...)) `(jump ,live-info ,t)]
+            [(jump ,live-info ,[t] (,var* ...))
+             (constant-case architecture
+               [(wasm32)
+                (let ([ht (wasm32-jump-live-regs)])
+                  (when ht (hashtable-set! ht live-info (filter reg? var*))))]
+               [else (void)])
+             `(jump ,live-info ,t)]
             [(asm-return ,reg* ...) `(asm-return)]
             [(asm-c-return ,info ,reg* ...) `(asm-c-return ,info)])
           (Effect : Effect (ir) -> Effect ())
@@ -10509,8 +10528,12 @@
                                   [else out])))))
                     (lambda (effect* out) effect*))))
               (define-who handle-jump
-                (lambda (t live)
-                  (let-values ([(etree tail) (md-handle-jump t)])
+                (lambda (t live live-info)
+                  (let-values ([(etree tail) (constant-case architecture
+                                               [(wasm32)
+                                                (md-handle-jump t (let ([ht (wasm32-jump-live-regs)])
+                                                                    (and ht (hashtable-ref ht live-info #f))))]
+                                               [else (md-handle-jump t)])])
                     (values (unwrap etree '() (Tail live tail)) tail))))
               (define-who handle-effect-inline
                 (lambda (effect-prim info new-effect* t* live)
@@ -10594,7 +10617,7 @@
             [else (let ([op (if (fp-lvalue? lvalue) %fpmove %move)])
                     (handle-value-inline lvalue op null-info new-effect* (list ir) live))])
           (Tail : Tail (ir) -> Tail ()
-            [(jump ,live-info ,t) (handle-jump t (live-info-live live-info))]
+            [(jump ,live-info ,t) (handle-jump t (live-info-live live-info) live-info)]
             [(goto ,l) (values '() `(goto ,l))]
             [(asm-return) (values '() `(asm-return))]
             [(asm-c-return ,info) (values '() `(asm-c-return ,info))])
@@ -11169,6 +11192,9 @@
              (fluid-let ([spillable* local*] [unspillable* '()] [max-fv max-fv0] [max-fs@call 0]
                          [poison-cset (make-empty-cset kspillable)] [current-reg-spillinfo reg-spillinfo])
                (let* ([live-size (fx+ kfv kreg kspillable)] [varvec (make-vector live-size)])
+                 (constant-case architecture
+                   [(wasm32) (wasm32-jump-live-regs (make-eq-hashtable))]
+                   [else (void)])
                  ; set up var indices & varvec mapping from indices to vars
                  (fold-left (lambda (i x) (var-index-set! x i) (vector-set! varvec i x) (fx+ i 1)) 0 spillable*)
                  (do ([i 0 (fx+ i 1)]) ((fx= i kfv)) (let ([fv (get-fv i)] [i (fx+ i kspillable)]) (var-index-set! fv i) (vector-set! varvec i fv)))

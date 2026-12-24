@@ -44,6 +44,11 @@
 /*****************************************/
 /* Architectures                         */
 
+/* wasm32 is pb with compiled code instead of an interpreter */
+#ifdef WASM32
+# define PORTABLE_BYTECODE
+#endif
+
 #if defined(__powerpc__) || defined(__POWERPC__) || defined(__sparc__) || defined(__s390x__) || defined(__m68k__) || defined(__hppa__)
 # if !(defined(__LITTLE_ENDIAN__) || defined(_LITTLE_ENDIAN))
 #  define PORTABLE_BYTECODE_BIGENDIAN

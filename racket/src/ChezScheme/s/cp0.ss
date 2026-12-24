@@ -2386,7 +2386,7 @@
           [else
            (define-inline-constant-parameter (native-endianness) (constant native-endianness))])
         (constant-case architecture
-          [(pb)
+          [(pb wasm32)
            (define-inline 2 directory-separator)]
           [else
            (define-inline-constant-parameter (directory-separator) (if-feature windows #\\ #\/))])
@@ -2398,7 +2398,7 @@
         (define-inline-constant-parameter (stencil-vector-mask-width) (constant stencil-vector-mask-bits)))
 
       (constant-case architecture
-        [(pb)
+        [(pb wasm32)
          (define-inline 2 directory-separator?)]
         [else
          (define-inline 2 directory-separator?

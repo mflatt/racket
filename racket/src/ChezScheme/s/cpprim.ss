@@ -690,7 +690,7 @@
     (define need-store-fence?
       (if-feature pthreads
 	              (constant-case architecture
-                                 [(arm32 arm64 riscv64 loongarch64 ppc32 pb) #t]
+                                 [(arm32 arm64 riscv64 loongarch64 ppc32 pb wasm32) #t]
                                  [else #f])
                   #f))
     (define add-store-fence
@@ -3190,7 +3190,7 @@
       (inline-accessor $thread-tc thread-tc-disp)
       )
     (constant-case architecture
-      [(pb)
+      [(pb wasm32)
        ;; Don't try to inline seginfo access, because the C pointer size used
        ;; in the table may not match the 64-bit `ptr` size
        (void)]
@@ -3511,13 +3511,13 @@
     (define-inline 2 memory-order-acquire
       [() (if-feature pthreads
             (constant-case architecture
-	          [(arm32 arm64 riscv64 loongarch64 pb) (%seq ,(%inline acquire-fence) (quote ,(void)))]
+	          [(arm32 arm64 riscv64 loongarch64 pb wasm32) (%seq ,(%inline acquire-fence) (quote ,(void)))]
               [else `(quote ,(void))])
             `(quote ,(void)))])
     (define-inline 2 memory-order-release
       [() (if-feature pthreads
             (constant-case architecture
-	          [(arm32 arm64 riscv64 loongarch64 pb) (%seq ,(%inline release-fence) (quote ,(void)))]
+	          [(arm32 arm64 riscv64 loongarch64 pb wasm32) (%seq ,(%inline release-fence) (quote ,(void)))]
               [else `(quote ,(void))])
             `(quote ,(void)))])
     (let ()
@@ -3938,7 +3938,7 @@
        (define-inline 2 native-endianness
          [() `(quote ,(constant native-endianness))])])
     (constant-case architecture
-      [(pb) (void)]
+      [(pb wasm32) (void)]
       [else
        (define-inline 2 directory-separator
          [() `(quote ,(if-feature windows #\\ #\/))])])
@@ -5215,7 +5215,7 @@
       (define-inline 3 flsqrt
         [(e)
          (constant-case architecture
-           [(x86 x86_64 arm32 arm64 riscv64 loongarch64 pb) (build-fp-op-1 %fpsqrt e)]
+           [(x86 x86_64 arm32 arm64 riscv64 loongarch64 pb wasm32) (build-fp-op-1 %fpsqrt e)]
            [(ppc32) (build-fl-call (lookup-c-entry flsqrt) e)])])
 
       (define-inline 3 flsingle
@@ -5617,7 +5617,7 @@
          (build-checked-fp-op e
            (lambda (e)
              (constant-case architecture
-               [(x86 x86_64 arm32 arm64 riscv64 loongarch64 pb) (build-fp-op-1 %fpsqrt e)]
+               [(x86 x86_64 arm32 arm64 riscv64 loongarch64 pb wasm32) (build-fp-op-1 %fpsqrt e)]
                [(ppc32) (build-fl-call (lookup-c-entry flsqrt) e)]))
            (lambda (e)
              (build-libcall #t src sexpr flsqrt e)))])
@@ -8780,7 +8780,7 @@
     (define-inline 3 $use-trap-fuel
       [(n m) (build-use-trap-fuel n m)])
     (constant-case architecture
-      [(pb) (void)]
+      [(pb wasm32) (void)]
       [else
        (define-inline 3 directory-separator?
          [(e) (if-feature windows
@@ -8868,7 +8868,7 @@
             ,(unsigned->ptr
                (%inline logor ,(%inline sll ,%rdx (immediate 32)) ,%rax)
                64))]
-         [(arm32 pb) (unsigned->ptr (%inline read-time-stamp-counter) 32)]
+         [(arm32 pb wasm32) (unsigned->ptr (%inline read-time-stamp-counter) 32)]
          [(arm64 riscv64 loongarch64) (unsigned->ptr (%inline read-time-stamp-counter) 64)]
          [(ppc32)
           (let ([t-hi (make-tmp 't-hi)])
@@ -8889,7 +8889,7 @@
             ,(unsigned->ptr
                (%inline logor ,(%inline sll ,%rdx (immediate 32)) ,%rax)
                64))]
-         [(arm32 ppc32 pb) (unsigned->ptr (%inline read-performance-monitoring-counter ,(build-unfix e)) 32)]
+         [(arm32 ppc32 pb wasm32) (unsigned->ptr (%inline read-performance-monitoring-counter ,(build-unfix e)) 32)]
          [(arm64 riscv64 loongarch64) (unsigned->ptr (%inline read-performance-monitoring-counter ,(build-unfix e)) 64)])])
 
     (define-inline 3 assert-unreachable

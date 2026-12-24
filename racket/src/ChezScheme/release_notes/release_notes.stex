@@ -94,6 +94,10 @@ procedure) is given in parentheses.
      \begin{itemizeC}
      \item x86\_64, nonthreaded (a6hk) and threaded (ta6hk)
      \end{itemizeC}
+\item WebAssembly
+     \begin{itemizeC}
+     \item nonthreaded (wasm32) and threaded (twasm32)
+     \end{itemizeC}
 \item Other platforms
      \begin{itemizeC}
      \item bytecode interpretation (pb, tpb, pb32l, tpb32l, pb32b, tpb32b, pb64l, tpb64l, pb64b, tpb64b)
@@ -122,24 +126,23 @@ Online versions of both books can be found at
 %-----------------------------------------------------------------------------
 \section{Functionality Changes}\label{section:functionality}
 
-\subsection{Browser console and foreign functions for Emscripten builds (10.5.0)}
+\subsection{WebAssembly, improved console, and foreign-function support (10.5.0)}
 
-Building for WebAssembly via Emscripten now produces a self-contained
-\scheme{scheme.html} that can be opened directly in a browser, without a
-web server, and that provides an interactive console instead of using
-pop-up prompts for input. The build relies on WebAssembly JavaScript
-Promise Integration (JSPI) by default; use the \scheme{--emasyncify} flag
-to \scheme{configure} to support older browsers.
+WebAssembly is now supported as a compilation target, instead of
+supported only in interpeted pb mode. Building for either compiled or
+bytecode mode via Emscripten produces a self-contained
+\scheme{scheme.html} that can be opened directly in a browser, without
+a web server, and that provides an interactive console instead of
+using pop-up prompts for input. The build relies on WebAssembly tail
+calls and JavaScript Promise Integration (JSPI) by default.
 
-Emscripten builds for a machine type such as pb32l can use libffi to
-support \scheme{foreign-procedure} and \scheme{foreign-callable} in
-general. For 32-bit pb machine types, 8-byte arguments are now aligned
-as needed by libffi, which means that boot files and compiled code
-from earlier versions must be rebuilt. When configured with
-\scheme{--emdlopen}, an Emscripten build supports
-\scheme{load-shared-object} using Emscripten's dynamic linking. The
-new C library function \scheme{Sforeign_lookup} finds the address of a
-foreign entry point by name.
+WebAssembly as a compilation target supports foreign calls and
+callables, but \scheme{load-shared-object} fails unless a build is
+configured with \scheme{--emdlopen} to use Emscripten's dynamic
+linking. Emscripten builds for a machine type such as pb32l can use
+libffi to support foreign calls and callables. The new C library
+function \scheme{Sforeign_lookup} finds the address of a foreign entry
+point by name.
 
 \subsection{Safe-for-space closures (10.5.0)}
 

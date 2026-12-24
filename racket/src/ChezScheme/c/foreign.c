@@ -54,7 +54,18 @@
 #define s_dlerror() S_ntdlerror()
 #else
 #include <dlfcn.h>
+#if defined(__EMSCRIPTEN__) && defined(PTHREADS) && defined(EMSCRIPTEN_SUSPEND)
+/* see `em_dlopen` below */
+#define EM_DL_VIA_MAIN
+static void *em_dlopen(const char *path, int flags);
+static void *em_dlsym(void *handle, const char *name);
+static const char *em_dlerror(void);
+#define dlopen(path,flags) em_dlopen(path,flags)
+#define dlsym(h,s) em_dlsym(h,s)
+#define s_dlerror() Sstring_utf8(em_dlerror(), -1)
+#else
 #define s_dlerror() Sstring_utf8(dlerror(), -1)
+#endif
 #ifndef RTLD_NOW
 #define RTLD_NOW 2
 #endif /* RTLD_NOW */
@@ -79,6 +90,85 @@ static ptr bvstring(const char *s);
 #ifdef LOAD_SHARED_OBJECT
 static void load_shared_object(const char *path);
 #endif /* LOAD_SHARED_OBJECT */
+
+#ifdef EM_DL_VIA_MAIN
+/* Every thread has its own WebAssembly instances and function table, so
+   `dlopen` (and `dlsym`, when it adds to the function table) waits
+   until all other threads catch up. A thread catches up when it blocks
+   or returns to its JavaScript event loop, but when the request is from
+   a thread other than the main one, Emscripten's implementation relies
+   on promises that are resolved by the main thread's event loop. Since
+   the main thread might be blocked, such as in `condition-wait`, that
+   can deadlock. A blocked main thread does run functions that are
+   proxied to it from C, however, and requests from the main thread do
+   not depend on its event loop, so send all requests there. The main
+   thread also runs proxied functions while it waits for other threads
+   to catch up, so `em_dl_mutex` prevents a nested request, which would
+   deadlock on a non-recursive lock in Emscripten's implementation. */
+#include <emscripten/proxying.h>
+#include <emscripten/threading.h>
+
+typedef struct {
+  int is_open, flags;
+  const char *str; /* path or symbol name */
+  void *handle, *result;
+  char *error;
+} em_dl_request;
+
+static s_thread_mutex_t em_dl_mutex = PTHREAD_MUTEX_INITIALIZER;
+static __thread char *em_dl_error; /* from the most recent failure in this thread */
+
+static void em_dl_run(void *_r) {
+  em_dl_request *r = (em_dl_request *)_r;
+  /* parentheses avoid the macros */
+  r->result = (r->is_open ? (dlopen)(r->str, r->flags) : (dlsym)(r->handle, r->str));
+  if (r->result == NULL) {
+    /* `dlerror` is specific to a thread */
+    const char *e = dlerror();
+    r->error = (e ? strdup(e) : NULL);
+  }
+}
+
+static void *em_dl_request_result(em_dl_request *r) {
+  r->result = NULL;
+  r->error = NULL;
+  s_thread_mutex_lock(&em_dl_mutex);
+  if (emscripten_is_main_runtime_thread())
+    em_dl_run(r);
+  else
+    (void)emscripten_proxy_sync(emscripten_proxy_get_system_queue(),
+                                emscripten_main_runtime_thread_id(),
+                                em_dl_run, r);
+  s_thread_mutex_unlock(&em_dl_mutex);
+  if (r->result == NULL) {
+    free(em_dl_error);
+    em_dl_error = r->error;
+  }
+  return r->result;
+}
+
+static void *em_dlopen(const char *path, int flags) {
+  em_dl_request r;
+  r.is_open = 1;
+  r.flags = flags;
+  r.str = path;
+  r.handle = NULL;
+  return em_dl_request_result(&r);
+}
+
+static void *em_dlsym(void *handle, const char *name) {
+  em_dl_request r;
+  r.is_open = 0;
+  r.flags = 0;
+  r.str = name;
+  r.handle = handle;
+  return em_dl_request_result(&r);
+}
+
+static const char *em_dlerror(void) {
+  return em_dl_error ? em_dl_error : "unknown error";
+}
+#endif /* EM_DL_VIA_MAIN */
 
 #ifdef HPUX
 void *proc2entry(void *f, ptr name) {

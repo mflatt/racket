@@ -512,6 +512,9 @@ static ptr fasl_entry(ptr tc, IFASLCODE situation, faslFile f, ptr externals) {
       if (old_mode == FASL_BUFFER_READ_MINIMAL)
         in_f->buffer_mode = old_mode;
       S_flush_instruction_cache(tc);
+#ifdef WASM32
+      S_wasm32_install_pending(tc);
+#endif
       S_thread_end_code_write(tc, S_vfasl_boot_mode ? static_generation : 0, 1, NULL, 0);
       return x;
     } else {
@@ -535,6 +538,9 @@ static ptr bv_fasl_entry(ptr tc, ptr bv, int ty, uptr offset, uptr len, faslFile
   }
 
   S_flush_instruction_cache(tc);
+#ifdef WASM32
+  S_wasm32_install_pending(tc);
+#endif
   S_thread_end_code_write(tc, S_vfasl_boot_mode ? static_generation : 0, 1, NULL, 0);
 
   return x;
@@ -1131,6 +1137,9 @@ static void faslin(ptr tc, ptr *x, ptr t, ptr *pstrbuf, faslFile f) {
             free = sizein(f);
             n = sizein(f) /* length in bytes of code */;
             *x = co = S_code(tc, type_code | (flags << code_flags_offset), n);
+#ifdef WASM32
+            S_wasm32_note_code(co);
+#endif
             CODEFREE(co) = free;
             faslin(tc, &name, t, pstrbuf, f);
             if (Sstringp(name)) name = SYMNAME(S_intern_sc(&STRIT(name, 0), Sstring_length(name), name));

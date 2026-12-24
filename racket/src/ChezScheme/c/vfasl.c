@@ -440,10 +440,26 @@ ptr S_vfasl(ptr bv, faslFile stream, iptr offset, iptr input_len)
     ptr code = TYPE(vspaces[vspace_code], type_typed_object);
     ptr code_end = TYPE(VSPACE_END(vspace_code), type_typed_object);
     S_record_code_mod(tc, (uptr)vspaces[vspace_code], (uptr)code_end - (uptr)code);
+#ifdef WASM32
+    iptr n_codes = 0;
+    ptr *codes = NULL;
+    for (ptr c = code; c != code_end; c = ptr_add(c, size_code(CODELEN(c)))) n_codes++;
+    if (n_codes > 0) codes = malloc(n_codes * sizeof(ptr));
+    n_codes = 0;
+#endif
     while (code != code_end) {
       relink_code(code, sym_base, vspaces, vspace_offsets, to_static);
+#ifdef WASM32
+      codes[n_codes++] = code;
+#endif
       code = ptr_add(code, size_code(CODELEN(code)));
     }
+#ifdef WASM32
+    if (n_codes > 0) {
+      S_wasm32_install_codes(codes, n_codes);
+      free(codes);
+    }
+#endif
   }
 
   /* Turn result offset into a value, unboxing if it's a box (which

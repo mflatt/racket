@@ -1,0 +1,35 @@
+;; wasm32.def
+;; WebAssembly via Emscripten, compiled directly to Wasm (see "wasm32-gen.ss");
+;; used for both wasm32 and twasm32 via "unix.def" and "tunix.def"
+
+(define-constant architecture 'wasm32)
+
+(define-constant ptr-bits 32)
+
+(define-constant typedef-ptr "uint32_t") ; not "void *"
+(define-constant typedef-iptr "int32_t")
+(define-constant typedef-uptr "uint32_t")
+
+(define-constant typedef-i8 "int8_t")
+(define-constant typedef-u8 "uint8_t")
+(define-constant typedef-i16 "int16_t")
+(define-constant typedef-u16 "uint16_t")
+(define-constant typedef-i32 "int32_t")
+(define-constant typedef-u32 "uint32_t")
+(define-constant typedef-i64 "int64_t")
+(define-constant typedef-u64 "uint64_t")
+(define-constant typedef-string-char "uint32_t")
+
+(define-constant asm-arg-reg-max 7)
+(define-constant asm-arg-reg-cnt 3)
+(define-constant asm-fpreg-max 8)
+
+(define-constant max-float-alignment 8)
+(define-constant max-integer-alignment 8)
+
+(define-constant native-endianness 'little)
+
+(define-constant unaligned-floats #f)
+(define-constant unaligned-integers #f)
+
+(define-constant integer-divide-instruction #t)

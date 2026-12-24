@@ -19,6 +19,8 @@
 /tla64*/
 /ppc*/
 /tppc*/
+/wasm32*/
+/twasm32*/
 /xc-*/
 /em-*/
 *.*run

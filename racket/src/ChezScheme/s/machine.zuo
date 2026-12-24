@@ -52,7 +52,9 @@
      (define os.def (~a os ".def"))
      (define src (at-source m.def))
      (define dep
-       (if (file-exists? src)
+       (if (and (file-exists? src)
+                ;; "wasm32.def" is for the architecture
+                (not (string=? m.def arch.def)))
            (cons m.def
                  (lambda (dest token)
                    (cp/ln src dest)))
@@ -105,4 +107,6 @@
                            (let ([i (+ i 3 (string-length var))])
                              (loop i i))))]
                     [else (loop (+ i 1) start)])))
+  ;; remove `dest` first, in case it's a link created by `cp/ln`
+  (rm* dest)
   (display-to-file new-s dest :truncate))

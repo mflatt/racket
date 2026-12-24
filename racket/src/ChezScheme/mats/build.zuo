@@ -145,8 +145,8 @@
 ;; Node, and `embedded?` in "mat.ss" reports #t so that tests can skip
 ;; things that the build cannot do, such as starting subprocesses.
 ;; Tests that need C code compiled for the host are skipped, and
-;; "foreign.ms" runs only when the build is configured with libffi
-;; and `--emdlopen`.
+;; "foreign.ms" runs only when the build is configured with
+;; `--emdlopen` and either libffi or a wasm machine type.
 
 (define one-test-option
   (hash 'o "3" 'eoc "f" 'name "simple"))
@@ -246,11 +246,13 @@
 
   (define options-t (input-data-target 'options (relevant-config opt default-options)))
 
-  ;; With Emscripten, "foreign1.so" can be built as a side module
-  ;; if the executable supports `dlopen` and libffi:
+  ;; With Emscripten, "foreign1.so" can be built as a side module if
+  ;; the executable supports `dlopen` and either libffi or direct
+  ;; compilation to WebAssembly:
   (define foreign1? (or (not emscripten?)
                         (and (equal? (lookup 'emDlopen) "yes")
-                             (equal? (lookup 'enablelibffi) "yes"))))
+                             (or (equal? (lookup 'enablelibffi) "yes")
+                                 (member m '("wasm32" "twasm32"))))))
 
   (define skipped-mat-names
     (if foreign1?

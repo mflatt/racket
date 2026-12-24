@@ -124,6 +124,10 @@ ptr S_create_thread_object(const char *who, ptr p_tc) {
 
   CCHAIN(tc) = Snil;
 
+#ifdef WASM32
+  WASM32SEEN(tc, 0) = 0; /* see "pb.c" */
+#endif
+
   WINDERS(tc) = Snil;
   ATTACHMENTS(tc) = Snil;
   HANDLERSTACK(tc) = Sfalse;
@@ -197,6 +201,10 @@ IBOOL Sactivate_thread(void) { /* create or reactivate current thread */
    /* borrow base thread to clone */
     thread = S_create_thread_object("Sactivate_thread", TO_PTR(S_G.thread_context));
     s_thread_setspecific(S_tc_key, TO_VOIDP(THREADTC(thread)));
+#ifdef WASM32
+    /* so that the thread can call existing callables */
+    S_wasm32_sync_callables();
+#endif
     return 1;
   } else {
     reactivate_thread(tc)
@@ -263,6 +271,9 @@ static IBOOL destroy_thread(ptr tc) {
 
   status = 0;
   tc_mutex_acquire();
+#ifdef WASM32
+  S_wasm32_thread_exited(tc);
+#endif
   ls = &S_threads;
   while (*ls != Snil) {
     ptr thread = Scar(*ls);
@@ -341,6 +352,61 @@ static IBOOL destroy_thread(ptr tc) {
   tc_mutex_release();
   return status;
 }
+
+#ifdef EM_REAP_THREADS
+/* Emscripten reuses a Web Worker for a new pthread only after the main
+   thread's JavaScript event loop handles the message that a detached
+   pthread has exited. If the main thread runs Scheme code without
+   returning to the event loop while it creates threads, every new
+   thread gets a new worker, and the workers of exited threads are
+   never reclaimed. So, when the main thread creates a thread, there's
+   no unused worker, and some thread has exited since the last check,
+   the main thread briefly yields to the event loop (which is possible
+   with JSPI, and with Asyncify unless code is compiled to WebAssembly
+   on the fly). */
+# include <emscripten.h>
+# include <emscripten/threading.h>
+
+static int em_exited_threads;
+
+EM_JS(int, em_unused_workers, (void), {
+  return PThread.unusedWorkers.length;
+});
+
+typedef struct {
+  void *(*start_routine)(void *);
+  void *arg;
+} em_thread_start;
+
+static void *em_start_thread(void *_s) {
+  em_thread_start s = *(em_thread_start *)_s;
+  void *r;
+  free(_s);
+  r = s.start_routine(s.arg);
+  __atomic_fetch_add(&em_exited_threads, 1, __ATOMIC_SEQ_CST);
+  return r;
+}
+
+int S_em_pthread_create(pthread_t *thread, pthread_attr_t *attr, void *(*start_routine)(void *), void *arg) {
+  em_thread_start *s;
+  int status;
+
+  if (emscripten_is_main_runtime_thread()
+      && (__atomic_load_n(&em_exited_threads, __ATOMIC_SEQ_CST) > 0)
+      && (em_unused_workers() == 0)) {
+    __atomic_store_n(&em_exited_threads, 0, __ATOMIC_SEQ_CST);
+    emscripten_sleep(0);
+  }
+
+  s = malloc(sizeof(em_thread_start));
+  if (s == NULL) return ENOMEM;
+  s->start_routine = start_routine;
+  s->arg = arg;
+  status = pthread_create(thread, attr, em_start_thread, s);
+  if (status != 0) free(s);
+  return status;
+}
+#endif
 
 ptr S_fork_thread(ptr thunk) {
   ptr thread;

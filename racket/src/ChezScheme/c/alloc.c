@@ -90,6 +90,10 @@ void S_alloc_init(void) {
 #ifdef PORTABLE_BYTECODE
         S_protect(&S_G.foreign_callables);
         S_G.foreign_callables = Snil;
+# ifdef WASM32
+        S_protect(&S_G.wasm32_pending);
+        S_G.wasm32_pending = Snil;
+# endif
 #endif
     }
 }

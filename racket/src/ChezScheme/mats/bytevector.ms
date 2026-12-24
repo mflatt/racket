@@ -40,7 +40,7 @@
           'little]
          [(ppc32le tppc32le ppc32osx tppc32osx) 'big]
          [(pb tpb) (native-endianness)]
-         [(pb64l tpb64l pb32l tpb32l) 'little]
+         [(pb64l tpb64l pb32l tpb32l wasm32 twasm32) 'little]
          [(pb64b tpb64b pb32b tpb32b) 'big]
          [else (errorf #f "unrecognized machine type")]))
 )

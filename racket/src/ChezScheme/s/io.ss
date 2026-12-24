@@ -6400,7 +6400,7 @@ implementation notes:
 
   (set! $separator-character
     (constant-case architecture
-      [(pb) (foreign-procedure "(cs)s_separatorchar" () ptr)]
+      [(pb wasm32) (foreign-procedure "(cs)s_separatorchar" () ptr)]
       [else (if-feature windows (lambda () #\;) (lambda () #\:))]))
 
   ; utf8->string, etc., are in prims.ss, since they are used by

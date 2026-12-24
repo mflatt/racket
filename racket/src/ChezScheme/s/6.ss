@@ -170,7 +170,7 @@
 
 (define directory-separator
   (constant-case architecture
-    [(pb)
+    [(pb wasm32)
      (let ([sep ((foreign-procedure "(cs)s_separatorchar" () ptr))])
        (if (eq? sep #\;)
            (lambda () #\\)
@@ -181,7 +181,7 @@
 
 (define directory-separator?
   (constant-case architecture
-    [(pb)
+    [(pb wasm32)
      (let ([sep ((foreign-procedure "(cs)s_separatorchar" () ptr))])
        (lambda (c)
          (unless (char? c)
@@ -216,7 +216,7 @@
                 (syntax-rules ()
                   [(_) (foreign-procedure "(cs)directory_list" (string) scheme-object)]))
               (constant-case architecture
-                [(pb) (if (foreign-entry? "(cs)find_files")
+                [(pb wasm32) (if (foreign-entry? "(cs)find_files")
                           (let ([wl (windows-directory-list)])
                             (lambda (path)
                               (let ([bv* (wl path)])
@@ -355,7 +355,7 @@
 
 (let ()
   (define windows? (constant-case architecture
-                     [(pb) (eqv? #\; ((foreign-procedure "(cs)s_separatorchar" () ptr)))]
+                     [(pb wasm32) (eqv? #\; ((foreign-procedure "(cs)s_separatorchar" () ptr)))]
                      [else (if-feature windows #t #f)]))
 
   (define directory-separator-predicate

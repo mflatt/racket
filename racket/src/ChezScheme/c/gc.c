@@ -203,6 +203,9 @@ static IBOOL object_directly_refers_to_self(ptr p);
 static ptr copy_stack(thread_gc *tgc, ptr old, iptr *length, iptr clength);
 static void resweep_weak_pairs(thread_gc *tgc, seginfo *oldweakspacesegments);
 static void forward_or_bwp(thread_gc *tgc, IGEN from_g, ptr *pp, ptr p);
+#ifdef WASM32
+static ptr wasm32_code_survivor(ptr co, IGEN *g);
+#endif
 static void sweep_generation(thread_gc *tgc);
 static iptr sweep_from_stack(thread_gc *tgc);
 static void enlarge_stack(thread_gc *tgc, ptr *stack, ptr *stack_start, ptr *stack_limit, uptr grow_at_least);
@@ -1576,6 +1579,11 @@ ptr GCENTRY(ptr tc, ptr count_roots_ls) {
     resweep_dirty_weak_pairs(tgc);
     resweep_weak_pairs(tgc, oldweakspacesegments);
 
+#ifdef WASM32
+  /* release WebAssembly functions of code objects that are gone */
+    S_wasm32_collect_codes(MAX_CG, wasm32_code_survivor);
+#endif
+
    /* still-pending ephemerons all go to bwp */
     finish_pending_ephemerons(tgc, oldspacesegments);
 
@@ -1965,6 +1973,26 @@ static void forward_or_bwp(NO_DIRTY_NEWSPACE_UNUSED thread_gc *tgc, NO_DIRTY_NEW
   }
 #endif
 }
+
+#ifdef WASM32
+/* Reports whether a code object survives, like a weak reference: see
+   `S_wasm32_collect_codes` in "pb.c" */
+static ptr wasm32_code_survivor(ptr co, IGEN *g) {
+  seginfo *si = SegInfo(ptr_get_segment(co));
+  if (!si->old_space) {
+    *g = si->generation;
+    return co;
+  } else if (new_marked(si, co)) {
+    *g = TARGET_GENERATION(si);
+    return co;
+  } else if (FORWARDEDP(co, si)) {
+    co = GET_FWDADDRESS(co);
+    *g = GENERATION(co);
+    return co;
+  } else
+    return Sfalse;
+}
+#endif
 
 static iptr sweep_generation_pass(thread_gc *tgc) {
   ptr *slp, *nlp; ptr *pp, *ppn, p, *nl, *sl; IGEN from_g;

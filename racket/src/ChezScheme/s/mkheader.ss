@@ -187,7 +187,7 @@
         (comment "Warning: Some macros may evaluate arguments more than once.")
        
         (constant-case architecture
-          [(pb)
+          [(pb wasm32)
            (nl)
            (pr "#if !defined(_LARGEFILE64_SOURCE) && !defined(FEATURE_WINDOWS)\n")
            (pr "# define _LARGEFILE64_SOURCE\n") ; needed on some 32-bit platforms before <stdint.h>
@@ -455,7 +455,7 @@
         (export "void" "Sput_arg" "(iptr, ptr)")
         (export "ptr" "Scall" "(ptr, iptr)")
         (constant-case architecture
-          [(pb)
+          [(pb wasm32)
            (def "Sforeign_callable_entry_point(x)"
                 "((void (*)(void))TO_VOIDP(Sunsigned_value(Svector_ref(x, 2))))")
            (export "ptr" "Sforeign_callable_code_object" "(void*)")]
@@ -488,7 +488,7 @@
         (export "void" "Sscheme_deinit" "(void)")
         (export "void" "Sscheme_register_signal_registerer" "(void (*f)(int))")
         (constant-case architecture
-          [(pb)
+          [(pb wasm32)
            (export "void" "Sregister_pbchunks" "(void **, int, int)")]
           [else (void)])
 
@@ -509,7 +509,7 @@
             (export "char *" "Swide_to_utf8" "(const wchar_t *)")
             (post))
           (constant-case architecture
-            [(pb)
+            [(pb wasm32)
              (gen-windows (lambda ()
                             (pr "#if defined(FEATURE_WINDOWS)\n"))
                           (lambda ()
@@ -523,7 +523,7 @@
           (feature-list))
 
         (constant-case architecture
-          [(pb)
+          [(pb wasm32)
            (nl) (comment "C call prototypes.")
            (pr "#include <stdint.h>\n")
            (for-each
@@ -554,7 +554,27 @@
                                (symbol->string (sym->type (cadr proto)))
                                (map (lambda (s) (format ", ~a" (sym->type s)))
                                     (cddr proto)))))))
-            (reverse (constant pb-prototype-table)))]
+            (reverse (constant pb-prototype-table)))
+           (constant-case architecture
+             [(wasm32)
+              ;; The type section of a module of code-object functions (see "wasm32-gen.ss"):
+              ;; type 0 is for a function, and type 1+i is for prototype i
+              (let* ([protos (list-sort (lambda (a b) (< (cdr a) (cdr b)))
+                                        (constant pb-prototype-table))]
+                     [wasm-type (lambda (t) (case t [(double) #x7C] [(int64 uint64) #x7E] [else #x7F]))]
+                     [func-type (lambda (ret args)
+                                  (append (list #x60 (length args))
+                                          (map wasm-type args)
+                                          (if (eq? ret 'void) (list 0) (list 1 (wasm-type ret)))))]
+                     [types (cons (func-type 'uptr '(uptr uptr uptr))
+                                  (map (lambda (p) (func-type (caar p) (cdar p))) protos))]
+                     [content (let ([n (length types)])
+                                (unless (< n 128) ($oops (quote mkheader) "too many prototypes"))
+                                (cons n (apply append types)))])
+                (nl) (comment "Wasm type section for code-object functions.")
+                (pr "#define WASM32_TYPE_SECTION_LEN ~a~%" (length content))
+                (pr "#define WASM32_TYPE_SECTION {~{~a~^, ~}}~%" content))]
+             [else (void)])]
           [else (void)])
 
         (nl) (comment "Locking macros.")
@@ -1092,7 +1112,7 @@
            (pr "               );                                              \\~%")
            (pr "       ret = _ret_;                                            \\~%")
            (pr "  } while (0)~%")]
-          [(pb)
+          [(pb wasm32)
            (pr "#define INITLOCK(addr) (*((long *) addr) = 0)~%")
            (pr "#define UNLOCK(addr) (*((long *) addr) = 0)~%")
            (if-feature pthreads

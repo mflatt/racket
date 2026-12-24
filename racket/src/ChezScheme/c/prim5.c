@@ -1046,6 +1046,9 @@ static ptr s_set_reloc(ptr p, ptr n, ptr e) {
 
 static ptr s_flush_instruction_cache() {
     S_flush_instruction_cache(get_thread_context());
+#ifdef WASM32
+    S_wasm32_install_pending(get_thread_context());
+#endif
     return Svoid;
 }
 
@@ -1066,6 +1069,10 @@ static ptr s_make_code(iptr flags, iptr free, ptr name, ptr arity_mark, iptr n, 
     }
 
     S_thread_end_code_write(tc, 0, 1, NULL, 0);
+
+#ifdef WASM32
+    S_wasm32_note_code(co);
+#endif
 
     return co;
 }

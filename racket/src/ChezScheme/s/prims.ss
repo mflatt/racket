@@ -61,7 +61,7 @@
 
 (define weak-pair?
   (constant-case architecture
-    [(pb)
+    [(pb wasm32)
      (foreign-procedure "(cs)s_weak_pairp" (scheme-object) scheme-object)]
     [else (lambda (p) (weak-pair? p))]))
 
@@ -72,14 +72,14 @@
 
 (define ephemeron-pair?
   (constant-case architecture
-    [(pb)
+    [(pb wasm32)
      (foreign-procedure "(cs)s_ephemeron_pairp" (scheme-object) scheme-object)]
     [else
      (lambda (p) (ephemeron-pair? p))]))
 
 (define reference-bytevector?
   (constant-case architecture
-    [(pb)
+    [(pb wasm32)
      (foreign-procedure "(cs)s_reference_bytevectorp" (scheme-object) scheme-object)]
     [else
      (lambda (p) (reference-bytevector? p))]))
@@ -706,7 +706,7 @@
 (define foreign-callable-entry-point
   (lambda (x)
     (constant-case architecture
-      [(pb)
+      [(pb wasm32)
        (unless (vector? x)
          ($oops 'foreign-callable-entry-point "~s is not a vector" x))
        ;; see `S_ffi_closure` in "ffi.c"
@@ -718,7 +718,7 @@
 
 (define-who foreign-callable-code-object
   (constant-case architecture
-    [(pb)
+    [(pb wasm32)
      (let ([find-callable-code-object (foreign-procedure "(cs)find_callable_code_object" (uptr) ptr)])
        (lambda (x)
          (unless (and (integer? x) (exact? x))
@@ -2320,7 +2320,7 @@
 )
 
 (constant-case architecture
-  [(pb)
+  [(pb wasm32)
    ;; can't inline seginfo access
    (define-who $maybe-seginfo
      (lambda (x) ($oops who "unsupported for pb")))

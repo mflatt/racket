@@ -165,8 +165,8 @@ library.
 
 When a helper function needs to be in a different source file than the
 place where it's used, so it can't just be locally defined, prefix the
-helper function name with `$` and register it in the `[flags system
-proc]` group in "primdata.ss".
+helper function name with `$` and register it in the
+`[flags system proc]` group in "primdata.ss".
 
 There's usually not much of a bootstrapping problem with new bindings,
 since you can add declarations in "primdata.ss" and implement them any
@@ -548,8 +548,9 @@ Some functions or other pointers, such as the thread-context mutex,
 are created by the kernel in C. Those pointers are stored in an array
 of *C entries* that is used by the linker. The kernel registers C
 entries with `S_install_c_entry` in "prim.c". Machine code that refer
-to a C entry is generated in the compiler with `(make-info-literal #f
-'entry (lookup-c-entry ....) ....)`. All C entries are also declared
+to a C entry is generated in the compiler with
+`(make-info-literal #f 'entry (lookup-c-entry ....) ....)`. All C
+entries are also declared
 in "cmacros.ss" with `declare-c-entries`.
 
 Adding a new library entry or C entry shifts indices that are
@@ -1136,8 +1137,9 @@ to be, say, a register.)
 The `emit` form is defined in the "arm64.ss" backend and others, and
 it's just a kind of function call that cooperates with `define-op`
 declarations. For example, `(define-op andi logical-op arg1 ...)`
-binds `andi-op`, and `(emit andi arg2 ...)` turns into `(logical-op
-'and arg1 ... arg2 ...)`; that is, `andi-op` first receives the symbol
+binds `andi-op`, and `(emit andi arg2 ...)` turns into
+`(logical-op 'and arg1 ... arg2 ...)`; that is, `andi-op` first
+receives the symbol
 'andi, then arguments listed at `define-op`, then arguments listed at
 `emit`. The last argument is conventionally `code*`, which is the code
 list to be extended with new code at its beginning (because the
@@ -1289,8 +1291,8 @@ The `asm-foreign-callable` function returns 4 values:
 When cross compiling, there are two notions of quantities/properties
 like the size of pointers or endianness: the host notion and the
 target platform's notion. A function like `(native-endianness)` always
-reports the host's notion. A constant like `(constant
-native-endianness)` refers to the target machine notion.
+reports the host's notion. A constant like
+`(constant native-endianness)` refers to the target machine notion.
 
 Cross compilation works by starting with a Chez Scheme that runs on
 the host machine and then re-compiling a subset of the Chez Scheme
@@ -1452,23 +1454,41 @@ chunk mode are implemented in the same way.
 
 # Emscripten Builds for WebAssembly
 
+Chez Scheme can run via WebAssembly either with a bytecode interpreter
+(using the machine types `pb`, `pb32l`, `tpb`, and `tpb32l`) or
+through on-the-fly compilation of Scheme code to WebAssembly (using
+the machine types `wasm32` and `twasm32`). In both cases, Chez
+Scheme's kernel is compiled via Emscripten. Boot files that are not
+already available for the machine type are created by a native pb
+build in a "pb" directory next to the workarea, the same as for a
+native build without boot files (see "BUILDING").
+
 When building for WebAssembly via Emscripten, the executable waits for
 console input using WebAssembly JavaScript Promise Integration (JSPI),
 both in a browser via "scheme.html" and in Node via "scheme.js" (as
 used by `make run`). JSPI requires a recent browser or Node version.
-To support older ones, use `--emasyncify` to build with Emscripten's
+To support older targets, use `--emasyncify` to build with Emscripten's
 Asyncify transformation, instead, but expect bytecode interpretation
 to be slower (by 20% to 40% on small benchmarks).
 
 With `--threads`, creating a thread in a browser requires shared
 memory, and browsers allow that only for a page that is served via
 HTTP(S) with the headers `Cross-Origin-Opener-Policy: same-origin` and
-`Cross-Origin-Embedder-Policy: require-corp`.
+`Cross-Origin-Embedder-Policy: require-corp`. Emscripten reuses the
+Web Worker of an exited thread only after the main thread's
+JavaScript event loop handles a message from the exited thread, so
+when the main thread creates a thread, there is no unused worker, and
+some thread has exited, the main thread briefly yields to the event
+loop (see "thread.c"); otherwise, a main thread that keeps running
+Scheme code while creating threads would get a new worker for every
+thread.
 
-Without libffi, `foreign-procedure` supports only a fixed set of
-argument and result types (enough to access kernel functions), and
-`foreign-callable` is not supported. To support the full foreign
-interface, supply `--enable-libffi` along with `--pbarch` and a libffi
+The `wasm32` and `twasm32` machine types support the full foreign
+interface without libffi. For pb machine types, without libffi,
+`foreign-procedure` supports only a fixed set of argument and result
+types (enough to access kernel functions), and `foreign-callable` is
+not supported. To support the full foreign interface for pb, supply
+`--enable-libffi` along with `--pbarch` and a libffi
 (version 3.5.2 or later) that is compiled with Emscripten via
 `CPPFLAGS+="-I/path/to/libffi/include"` and
 `LDFLAGS+="-L/path/to/libffi/lib"`. Foreign functions are found by
@@ -1477,7 +1497,10 @@ name only if they are registered using `Sforeign_symbol` or
 libffi call goes through JavaScript, and JSPI cannot suspend a program
 when JavaScript frames are on the stack. So, in the default JSPI mode,
 console input cannot be read by a callable that is called through
-libffi, or after escaping from such a callable. Compiled code and boot
+libffi, or after escaping from such a callable. With `--threads`, a
+callable that is implemented by libffi can be called only in the
+thread that created it, because each thread has its own WebAssembly
+function table; `twasm32` does not have that limitation. Compiled code and boot
 files for pb32l and tpb32l that were created before libffi support for
 Emscripten was added must be rebuilt, because the arena layout for
 foreign-call arguments changed to align 8-byte values.
@@ -1491,12 +1514,36 @@ functions available. Emscripten exports only functions that are
 compiled as position-independent code, so `--emdlopen` also adds
 `-fPIC` to `CFLAGS`; that makes the Chez Scheme C API, such as
 `Scons`, available to side modules. Use `emcc -s SIDE_MODULE=1` to
-compile a side module, and compile with `-pthread` when Chez Scheme is configured
-with `--threads`. The side module must be available in Emscripten's
+compile a side module, and compile with `-pthread` when Chez Scheme
+is configured with `--threads`. The side module must be available in
+Emscripten's
 virtual filesystem, for example by adding `--embed-file <path>@<name>`
 to `LDFLAGS` when configuring. Dynamic linking makes the executable
 larger, and Emscripten considers dynamic linking combined with threads
-experimental.
+experimental. Combining `--emdlopen`, `--threads`, and `--emasyncify`
+does not currently work: creating a thread can hang, even when no side
+module is loaded.
+
+A side module is loaded synchronously, using "c/em-dlopen.js" to
+replace part of Emscripten's implementation. By default, Emscripten
+would load asynchronously in JSPI or Asyncify mode, but a new thread
+must load existing side modules in a context where JSPI cannot
+suspend. A browser may disallow synchronous loading of a large module
+in a page's main thread, but "scheme.html" runs Scheme in a worker.
+
+With `--threads`, every thread has its own instance of a side module
+and its own function table, so `load-shared-object` waits until all
+other threads have loaded the module, and looking up a foreign entry
+can similarly wait. A thread loads the module when it blocks, such as
+when waiting on a mutex or condition, so a thread that computes
+without ever blocking delays `load-shared-object` in other threads.
+Emscripten expects the table to grow the same way in every thread, so
+callables (which exist at first in only one thread) must not be added
+to the end of the table. Instead, the `configure` script adds
+`-s TABLE_BASE=<n>` to reserve table slots 1 through <n>-1 for
+callables, which limits the number of callables that can exist at
+once. See "c/pb.c" for `twasm32`, and see "c/em-table.js" and
+"c/ffi.c" for `tpb32l` with libffi.
 
 To link the generated "libkernel.a" into a different executable, use
 the same compiler and linker flags that the build uses, as recorded in
@@ -1506,6 +1553,26 @@ particular, with the default JSPI mode, all objects are compiled with
 "libkernel.a" must use that flag, too. The console support in
 "c/em-console.c", "c/em-node.js", and "c/em-page.html" is not part of
 "libkernel.a".
+
+If the different executable is also linked with `-s MAIN_MODULE=1` to
+support side modules, then more is needed:
+
+ * Use "c/em-dlopen.js" via `--js-library`, so that side modules are
+   loaded synchronously.
+
+ * With threads, use `-s TABLE_BASE=<n>` to reserve function-table
+   slots as described above. For `twasm32`, the kernel detects the
+   reserved slots and uses them; if there are none, it adds to the end
+   of the table, which can conflict with side modules. For `tpb32l`
+   with libffi, also use "c/em-table.js" via `--js-library`.
+
+ * For `twasm32`, use `-Wl,--wrap=pthread_create`, and make sure that
+   the executable exports `__wrap_pthread_create`. It is exported
+   automatically if "libkernel.a" is compiled with `-fPIC`, as it is
+   when configured with `--emdlopen`; otherwise, add
+   `-Wl,--export=__wrap_pthread_create`. If the function is not
+   exported, there is no error or warning, but calling a callable from
+   a thread that is created by a side module can crash.
 
 To run tests, configure with `--emnodefs`. That option links the
 executable with Emscripten's NODEFS support and "c/em-nodefs.js",
@@ -1520,14 +1587,186 @@ implements `system` in Node, the mats' `separate-eval` and similar
 helpers use `system` with files for input and output, and tests that
 need a subprocess with ports are skipped. Tests in "ftype.ms" that
 compile C code are also skipped. The "foreign.ms" tests run only
-when Chez Scheme is also configured with `--enable-libffi` and
-`--emdlopen`, in which case "foreign1.so" is compiled as a side
-module; tests there that deliberately call a C function using the
-wrong type are skipped, because WebAssembly traps on such a call.
+when Chez Scheme is also configured with `--emdlopen` and, for a pb
+machine type, `--enable-libffi`, in which case "foreign1.so" is
+compiled as a side module. Tests that deliberately call a C function
+using the wrong type are skipped, because WebAssembly traps on such a
+call. For `tpb32l`, tests that call a callable from a thread created by
+C code are skipped, because libffi callables do not support that.
 Emscripten's default C stack is small (64 KB), which limits the depth
 of nested callbacks through `foreign-callable`, so "foreign.ms" uses a
 smaller depth when embedded; add `-s STACK_SIZE=<bytes>` to `LDFLAGS`
 to allow deeper nesting.
+
+### Compiling Directly to WebAssembly
+
+Configuring with `--wasm` (which implies `--emscripten`) selects the
+`wasm32` machine type, where Scheme code is compiled to WebAssembly
+instead of being interpreted as pb. Adding `--threads` selects
+`twasm32`, the threaded variant. Boot files for `wasm32` and
+`twasm32` are created with a cross compiler, so pb is relevant only as
+a bootstrapping path: by default, the build creates them via a native
+pb build, but boot files that are created in advance from a native
+workarea, as in `make wasm32.bootquick`, are used instead. The
+`wasm32` machine requires JSPI (not `--emasyncify`) and a WebAssembly
+engine with tail calls.
+
+The `wasm32` back end uses "pb.ss" for instruction selection and
+assembly, so the architecture-independent parts of the compiler and
+the run-time system treat `wasm32` code the same as pb code: labels,
+return points, rp headers, and relocations all refer to pb
+instructions. (An experiment with a `wasm32` variant of "pb.ss" that
+has 32 integer and 16 floating-point registers showed no improvement
+on benchmarks.) After all of the code objects for a compilation unit
+are assembled, "wasm32-gen.ss" compiles the instructions of each code
+object to a Wasm function body and appends the body to the code
+object along with a table of entry points. Entry points are the start
+of the code, return points, and other addresses that are referenced
+from code in the same unit, such as multiple-value return points. A
+large code object, such as a big top-level form in a boot file, is
+split into pieces with a function for each piece, where a branch from
+one piece to another is a transfer to an entry point of the target
+piece; otherwise, a Wasm engine's optimizing compiler can spend a long
+time on a large function that runs only once, and Node.js waits for
+that compilation to finish before exiting.
+
+The instructions are never interpreted. They remain in the code object
+because literals (which the GC relocates in place) and rp headers stay
+where the rest of Chez Scheme expects them, and so that each entry
+point has an address. When code is created by `fasl-read` or
+`compile`, the kernel (in "pb.c") collects the new function bodies
+into a module, instantiates it, adds its functions to the function
+table, and writes a dispatch word at each entry point: the function's
+table index shifted left by 12, plus the entry's index within its
+function. The module also has a "name" section with each code
+object's name, so names show up in profiles and stack traces from the
+Wasm engine. A jump to an address reads the word there and tail-calls
+the function. A function
+computes the location of its code object from the address that it
+receives, so code moved by the GC or copied for a foreign callable
+does not need a new module.
+
+Within a function, registers are Wasm locals, with loads and stores
+to the thread context only at entries, exits, and C calls; an
+analysis of each function body picks the registers to load and store.
+To avoid storing registers that are dead at a jump's target, register
+allocation records the registers live at each jump, and instruction
+selection puts that set in a `nop` instruction ahead of the jump.
+
+Branches within a function use structured Wasm control flow, as
+computed by the algorithm in Norman Ramsey's "Beyond Relooper"
+(ICFP 2022): using the dominator tree of a function's control-flow
+graph, a loop header's subtree is wrapped in a Wasm `loop`, and a node
+with multiple predecessors is placed after a Wasm `block` that its
+predecessors exit. The graph's root dispatches with `br_table` to a
+stub for each entry point, which loads registers and continues to the
+entry's block. An entry point within a loop, such as the return point
+of a slow-path call in a loop body, makes the graph irreducible. In
+that case, node splitting gives the entry its own copy of the loop
+blocks that it reaches before the loop header, so the loop has a
+single entry. If the copies would be too large, the root is a loop,
+and branches to the problematic nodes go through the root's dispatch.
+
+A jump that has a target in the same code object can stay in the
+function, so registers stay in locals: a jump to a known address in
+the same code object is a branch, and a jump to an address that is
+not known statically checks whether the target is in the same code
+object and is one of the entries that might be reached that way. Those
+entries are the start of a procedure that calls itself by name and,
+for code that might call itself, return points of calls that are not
+to other known code. When some entries can be reached that way, the
+function's root is a loop, and branches to those entries go through
+its dispatch. Registers that may be live at those entries are kept in
+locals at each jump that might stay local, so allowing too many such
+entries makes code slower, and a code object with more than 32 such
+entries does not get that treatment.
+
+The functions of an installed batch are a module that occupies a
+contiguous range of table slots, and the kernel tracks every installed
+code object that is not in the static generation. The collector
+reports which tracked code objects survive (see `S_wasm32_collect_codes`
+in "pb.c"), and when none of a module's code objects survive, the
+module's slots are cleared, so that WebAssembly can reclaim the
+module's instance, and the slots are reused for later modules.
+
+A foreign call that does not match one of pb's fixed prototypes is
+compiled to a direct `call_indirect`, so `wasm32` does not need libffi
+for `foreign-procedure`. As in pb, "pb.ss" moves the arguments into the
+call arena and loads a vector that describes the argument and result
+types, but "wasm32-gen.ss" reads the vector when generating code and
+emits loads from the arena and a call with a function type derived
+from the types, following the WebAssembly C ABI that Clang and
+Emscripten use: a struct or union with a single scalar element is
+passed and returned as that element, other structs and unions are
+passed as a pointer to a copy on Emscripten's C stack and returned
+through a pointer passed as an extra first argument, and variable
+arguments are passed as a pointer to a buffer on the C stack. Since
+the function type is not one of the fixed types in a module's type
+section, a code object lists its extra types after its function
+bodies, and the kernel adds them to the type section of each module
+that includes the code object, patching the type indices in its copy
+of the function bodies. Calling a C function with the wrong type
+traps, as it does through libffi. Since a foreign call does not go
+through JavaScript, unlike a libffi call, JSPI can suspend a program
+(to read console input) within a callable.
+
+A foreign callable is a function in Emscripten's function table, so
+that C code can call it like any C function. The code object for a
+callable includes the body of a "stub" function that has the
+callable's C type: the stub moves its arguments to the call arena,
+where the code object's Scheme code expects them, runs that code via
+`S_generic_invoke`, and returns the result that the code leaves in the
+arena. Wasm functions do not have closures, so the kernel instantiates
+a small module with the stub for each callable that it creates from
+the code object, where the stub refers to the callable's immobile
+vector (see `S_ffi_closure` in "pb.c") as an imported global.
+
+For `twasm32`, memory is shared among threads (each an Emscripten
+pthread in a Web Worker), but a WebAssembly function table cannot be
+shared, so each thread has its own table for compiled code, separate
+from Emscripten's table for C functions. A table slot is allocated
+globally, so a dispatch word means the same function in every thread,
+and the kernel keeps every module's bytes in a registry, so that a
+thread can instantiate a module that another thread installed. A
+thread's table grows only when a dispatch finds a slot beyond its end,
+which compiled code checks before each transfer, and an unused slot
+holds a stub that instantiates the slot's module in the current
+thread; the growth and the stub both return to the C loop in
+`S_pb_interp`, which dispatches again, and C calls into the table
+through a small per-thread trampoline function. The registry keeps a
+copy of each module's bytes in addition to the code objects (about 29
+MB for the boot files) until the module is released. Slots
+are released per module, not per code object, because instantiating a
+module fills all of its slots. A collection logs the released slots,
+and each thread resets them to the stub in its own table before it
+runs Scheme code again (when it is reactivated, including after
+waiting for a collection), which allows the slots to be reused
+immediately; a thread that falls too far behind the bounded log resets
+its whole table. A module allocated from released slots can extend
+past the end of a thread's table even when the called slot does not,
+so instantiating a module grows the table to cover it. Instructions
+that implement `ftype-locked-incr!`, `box-cas!`, and similar
+operations use WebAssembly atomic instructions in `twasm32`.
+
+Each thread in `twasm32` also has its own copy of Emscripten's
+function table, so a callable must be added to each thread's table.
+A callable's index in the table is allocated globally (and not below
+the size of the table in the thread that creates the callable), and
+the kernel keeps every callable's module in a registry. Changes to the
+registry increment a version number, and before each foreign call,
+compiled code checks whether the version matches the one recorded in
+the thread context; if not, the thread adds missing callables to its
+table (and removes callables that are gone) before calling C. A
+thread also catches up when it calls `Sactivate_thread` and when it
+starts, since `twasm32` executables are linked with
+`-Wl,--wrap=pthread_create`, so that a thread created by C code can
+call callables that exist when the thread starts. Emscripten reuses a
+Web Worker for a new pthread, so a worker keeps its table for compiled
+code and its trampoline across pthreads, and growing Emscripten's
+table for a new trampoline cannot take a slot that is allocated to a
+callable. With `--emdlopen`, trampolines and callables instead use the
+reserved slots that are described above, and "c/em-dlopen.js" makes a
+side module use the wrapped `pthread_create`.
 
 # Changing the Version Number
 

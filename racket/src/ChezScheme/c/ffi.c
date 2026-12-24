@@ -41,8 +41,10 @@ typedef struct alloc_state {
 
 static ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_float);
 static void *alloc_for_ffi(alloc_state *alloc, iptr sz);
+#ifndef WASM32
 static void closure_callback(ffi_cif *cif, void *ret, void **args, void *user_data);
 static void check_prune_callables();
+#endif
 static ptr *align_arena(ptr *arena, ptr type);
 
 ffi_type *decode_type(alloc_state *alloc, ptr type, ffi_abi abi, IBOOL *all_float) {
@@ -617,6 +619,39 @@ void S_ffi_call(ptr types, ptr proc, ptr *arena) {
   }
 }
 
+#ifndef WASM32
+#if defined(__EMSCRIPTEN__) && defined(PTHREADS)
+#include <emscripten.h>
+
+/* Allocator for function-table slots that are used by libffi closures,
+   called by "em-table.js". Slots are numbered from 1 to `limit`-1. */
+static s_thread_mutex_t em_slot_mutex = PTHREAD_MUTEX_INITIALIZER;
+static int em_next_slot = 1;                          /* never used before */
+static int *em_free_slots = NULL, em_free_count = 0;  /* available for reuse */
+
+EMSCRIPTEN_KEEPALIVE int S_em_alloc_table_slot(int limit) {
+  int slot = 0;
+
+  s_thread_mutex_lock(&em_slot_mutex);
+  if (!em_free_slots)
+    em_free_slots = malloc(limit * sizeof(int));
+  if (em_free_count > 0)
+    slot = em_free_slots[--em_free_count];
+  else if (em_free_slots && (em_next_slot < limit))
+    slot = em_next_slot++;
+  s_thread_mutex_unlock(&em_slot_mutex);
+
+  return slot;
+}
+
+EMSCRIPTEN_KEEPALIVE void S_em_free_table_slot(int slot) {
+  s_thread_mutex_lock(&em_slot_mutex);
+  em_free_slots[em_free_count++] = slot;
+  s_thread_mutex_unlock(&em_slot_mutex);
+}
+#endif
+
+/* for wasm32, callables are implemented in "pb.c" */
 ptr S_ffi_closure(ptr types, ptr proc) {
   ffi_cif *cif = make_cif(types);
   ffi_closure *closure;
@@ -899,6 +934,7 @@ void check_prune_callables() {
 
   S_G.foreign_callables_fuel--;
 }
+#endif /* !WASM32 */
 
 #else
 
@@ -908,6 +944,7 @@ void S_ffi_call(UNUSED ptr types, UNUSED ptr proc, UNUSED ptr *arena) {
   S_error("foreign-procedure", "protocol not supported (libffi unavailable)");
 }
 
+#ifndef WASM32
 ptr S_ffi_closure(UNUSED ptr types, UNUSED ptr proc) {
   S_error("foreign-callable", "not supported (libffi unavailable)");
 }
@@ -915,6 +952,7 @@ ptr S_ffi_closure(UNUSED ptr types, UNUSED ptr proc) {
 ptr Sforeign_callable_code_object(UNUSED void *addr) {
   return Sfalse;
 }
+#endif
 
 #endif
 #endif

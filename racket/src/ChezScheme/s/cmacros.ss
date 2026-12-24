@@ -421,6 +421,7 @@
   la64le    tla64le
   a6hk      ta6hk
   armv7le    tarmv7le
+  wasm32     twasm32
 )
 
 (include "machine.def")
@@ -604,7 +605,8 @@
   (ppc32 reloc-ppc32-abs reloc-ppc32-call reloc-ppc32-jump)
   (riscv64 reloc-riscv64-abs reloc-riscv64-call reloc-riscv64-jump)
   (loongarch64 reloc-loongarch64-abs reloc-loongarch64-call reloc-loongarch64-jump)
-  (pb reloc-pb-abs reloc-pb-proc))
+  (pb reloc-pb-abs reloc-pb-proc)
+  (wasm32 reloc-pb-abs reloc-pb-proc))
 
 (constant-case ptr-bits
   [(64)
@@ -1420,9 +1422,10 @@
 ;; ---------------------------------------------------------------------
 ;; PB machine state
 
-(define-constant pb-reg-count (constant-case architecture [(pb) 16] [else 0]))
-(define-constant pb-fpreg-count (constant-case architecture [(pb) 8] [else 0]))
-(define-constant pb-call-arena-size (constant-case architecture [(pb) 128] [else 0]))
+(define-constant pb-reg-count (constant-case architecture [(pb wasm32) 16] [else 0]))
+(define-constant pb-fpreg-count (constant-case architecture [(pb wasm32) 8] [else 0]))
+(define-constant pb-call-arena-size (constant-case architecture [(pb wasm32) 128] [else 0]))
+(define-constant wasm32-seen-count (constant-case architecture [(wasm32) 1] [else 0]))
 
 ;; ---------------------------------------------------------------------
 ;; Object layouts:
@@ -1664,6 +1667,7 @@
    [uptr pb-regs (constant pb-reg-count)] ; "pb.c" assumes that `pb-regs` through `pb-call-arena` are together
    [double pb-fpregs (constant pb-fpreg-count)]
    [uptr pb-call-arena (constant pb-call-arena-size)]
+   [uptr wasm32-seen (constant wasm32-seen-count)] ; for foreign callables with threads; see "pb.c"
    [xptr gc-data]))
 
 (define tc-field-list
@@ -3214,7 +3218,7 @@
 ;; Portable bytecode - see "pb.ss"
 
 (constant-case architecture
- [(pb)
+ [(pb wasm32)
 
   ;; Enumerated constants can be multiplied by the width of another
   ;; enumeration, which is handy for encoding instructions:

@@ -256,7 +256,7 @@
                                   (let ([r ($reloc (constant reloc-loongarch64-call) n (fx- a1 ra))])
                                     (mkc0 (cdr c*) a (cons r r*) a1 x*))))]
                              [else (c-assembler-output-error c)])]
-                          [(pb)
+                          [(pb wasm32)
                            (record-case c
                              [(pb-abs) (n x)
                               (let ([a1 (fx- a (constant ptr-bytes))]) ; nops
@@ -344,7 +344,7 @@
                           (record-case x
                             [(loongarch64-abs loongarch64-call loongarch64-jump) (n x) (build x d)]
                             [else (void)])]
-                         [(pb)
+                         [(pb wasm32)
                           (record-case x
                             [(pb-abs pb-proc) (n x) (build x d)]
                             [else (void)])])]))
@@ -547,7 +547,7 @@
                                (let ([r ($reloc (constant reloc-loongarch64-call) n (fx- a1 ra))])
                                  (prf0 (cdr c*) a (cons r r*) a1 (cons x x*))))]
                             [else (c-assembler-output-error c)])]
-                         [(pb)
+                         [(pb wasm32)
                           (record-case c
                             [(pb-abs) (n x)
                              (let ([a1 (fx- a (constant ptr-bytes))]) ; nops
