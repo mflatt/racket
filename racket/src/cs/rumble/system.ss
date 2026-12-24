@@ -70,6 +70,8 @@
                  rv64le trv64le
 	         la64le tla64le)
            'linux]
+          [(wasm32 twasm32)
+           'emscripten]
           [(i3gnu ti3gnu)
            'gnu-hurd]
           [(a6fb ta6fb i3fb ti3fb
@@ -144,6 +146,8 @@
            'riscv64]
           [(la64le tla64le)
            'loongarch64]
+          [(wasm32 twasm32)
+           'wasm32]
           [(pb tpb
                pb64l tpb64l pb64b tpb64b
                pb32l tpb32l pb32b tpb32b)
@@ -158,7 +162,7 @@
      #,(datum->syntax
         #'here
         (case (reflect-arch-symbol)
-          [(i386 arm ppc) 32]
+          [(i386 arm ppc wasm32) 32]
           [else 64]))))
 
 (define so-find-symbol

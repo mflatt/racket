@@ -47,6 +47,10 @@ for arg in $*; do
         --enable-racket=*)
             supplied_racket=yes
             ;;
+        --enable-wasm)
+            # implies `--enable-racket=auto`
+            supplied_racket=yes
+            ;;
         --enable-scheme=*)
             supplied_scheme=yes
             ;;

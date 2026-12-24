@@ -1,5 +1,6 @@
 // Replacement for part of Emscripten's function-table management, added via
-// `--js-library` when configured with `--enable-pthread`.
+// `--js-library` for a pb build that is configured with `--enable-pthread`.
+// (For twasm32, Chez Scheme manages callbacks; see "../../ChezScheme/c/pb.c".)
 //
 // Each thread has its own function table, and a function pointer is an index
 // into the table. Emscripten's dynamic linker keeps function pointers

@@ -574,44 +574,44 @@ inheriting the build machine's disposition.
 ========================================================================
 
 Racket CS (only) can be compiled to WebAssembly to run in Node or a web
-browser. Compiling requires Emscripten, with `emcc` in your PATH, and a
-recent libffi (such as version 3.8.3) as compiled with Emscripten. For
-example, to compile libffi from its source distribution and install to
-[libffi]:
+browser. Compiling requires Emscripten, with `emcc` in your PATH. In a
+fresh build directory, configure Racket with
 
-  configure --host=wasm32-unknown-emscripten --prefix=[libffi]
-            --enable-static --disable-shared --disable-docs
-            CC=emcc AR=emar RANLIB=emranlib
+  [here]/cs/c/configure --enable-wasm
 
-Then, in a fresh build directory, configure Racket with (all on one
-line)
-
-  [here]/cs/c/configure --host=wasm32-unknown-emscripten
-                        --enable-racket=auto
-                        CPPFLAGS+="-I[libffi]/include"
-                        LDFLAGS+="-L[libffi]/lib"
-
-and use `make`. The result is two files in the build directory, each of
-which is self-contained:
+and use `make`. The result is three files in the build directory, which
+must be kept together:
 
  * "racket.js", which runs in Node as `node racket.js <arg> ...`, where
    each <arg> is the same as for `racket`. The current directory (but
    no other part of the filesystem) is accessible to Racket at its
    usual path.
 
- * "racket.html", which runs a Racket read-eval-print loop when opened
-   directly in a browser; no web server is needed.
+ * "racket.html", which runs a Racket read-eval-print loop in a
+   browser. The page must be served via HTTPS (or HTTP from localhost)
+   with the headers
+   `Cross-Origin-Opener-Policy: same-origin` and
+   `Cross-Origin-Embedder-Policy: require-corp`. It cannot be opened
+   directly as a file.
 
-The `make install` step only copies those two files to the installation's
+ * "racket.wasm", which is used by both "racket.js" and "racket.html".
+
+The `make install` step only copies those files to the installation's
 executable directory.
+
+The `--enable-wasm` flag is a shorthand for
+
+  --host=wasm32-unknown-emscripten --enable-racket=auto
+
+except that `--enable-racket=auto` is not implied if `--enable-racket`
+or `--enable-scheme` is supplied.
 
 Some things to know about this kind of build:
 
- * The machine type is `pb32l`, so code runs through a bytecode virtual
-   machine, but core functions are compiled to WebAssembly (unless
-   `--disable-pbchunk` is used). By default, threads at the Chez Scheme
-   level are not supported, so places are not available and futures do
-   not run in parallel; see below for using `--enable-pthread`.
+ * The machine type is `twasm32`, so Racket code is compiled to
+   WebAssembly, including code that is compiled at run time. Running
+   requires a WebAssembly engine that supports tail calls, which
+   means a recent version of Node or a recent browser.
 
  * The result includes the main collections in compiled form, but
    without source for the modules, and it does not include any packages.
@@ -619,10 +619,6 @@ Some things to know about this kind of build:
    `EM_LDFLAGS="--embed-file <src>@<dest>"` to `configure`, where <src>
    is a complete path. A change to the content of <src> is not detected
    by `make`, so delete "racket.js" to force an update.
-
- * Without `--enable-pthread`, waiting for input or sleeping relies on
-   WebAssembly JavaScript Promise Integration (JSPI), which requires a
-   recent version of Node or a recent browser.
 
  * In Node, Ctl-C terminates the process instead of triggering a Racket
    break exception.
@@ -633,30 +629,44 @@ Some things to know about this kind of build:
    access only functions that are registered with `Sforeign_symbol`; see
    below for using `--enable-emforeign` and `--enable-emdlopen`.
 
- * Use `--enable-racket=auto`, because a cross build needs a host Racket
-   and Chez Scheme that match the target in not supporting threads.
+ * When using `--enable-racket` or `--enable-scheme`, the host Racket
+   and Chez Scheme must match the target in whether threads are
+   supported.
 
-To support places and parallelism, add `--enable-pthread` when running
-`configure`, and use a libffi that is also compiled with `-pthread` (by
-adding CFLAGS="-O2 -pthread" when configuring libffi). The machine type
-is then `tpb32l`, and there are some differences:
+To disable threads, add `--disable-pthread` when running `configure`.
+The machine type is then `wasm32`, places are not available, futures do
+not run in parallel, and there are some other differences:
 
- * The WebAssembly code is in a separate file, "racket.wasm", which must
-   be kept in the same directory as "racket.js" or "racket.html".
-   Keeping it separate makes creating threads much faster. The `make
-   install` step copies "racket.wasm", too.
+ * There is no separate "racket.wasm" file. Each of "racket.js" and
+   "racket.html" is self-contained, and "racket.html" can be opened
+   directly in a browser; no web server is needed.
 
- * The "racket.html" page must be served via HTTPS (or HTTP from
-   localhost) with the headers
-   `Cross-Origin-Opener-Policy: same-origin` and
-   `Cross-Origin-Embedder-Policy: require-corp`. It cannot be opened
-   directly as a file.
+ * Waiting for input or sleeping relies on WebAssembly JavaScript
+   Promise Integration (JSPI), which also requires a recent version of
+   Node or a recent browser.
 
- * JSPI is not needed.
+To run Racket code through a bytecode virtual machine, instead of
+compiling to WebAssembly, add `--enable-pb` when running `configure`.
+Core functions are still compiled to WebAssembly (unless
+`--disable-pbchunk` is used). The machine type is `pb32l` by default,
+or `tpb32l` with `--enable-pthread`. A pb build requires a recent libffi
+(such as version 3.8.3) as compiled with Emscripten. For example, to
+compile libffi from its source distribution and install to [libffi]:
 
- * A foreign callback can be called only in the OS-level thread where it
-   was created. Calling it in a different OS-level thread is a fatal
-   error, even with `#:async-apply`.
+  configure --host=wasm32-unknown-emscripten --prefix=[libffi]
+            --enable-static --disable-shared --disable-docs
+            CC=emcc AR=emar RANLIB=emranlib
+
+adding CFLAGS="-O2 -pthread" if Racket will be configured with
+`--enable-pthread`. Then, configure Racket with (all on one line)
+
+  [here]/cs/c/configure --enable-wasm --enable-pb
+                        CPPFLAGS+="-I[libffi]/include"
+                        LDFLAGS+="-L[libffi]/lib"
+
+In a `tpb32l` build, a foreign callback can be called only in the
+OS-level thread where it was created. Calling it in a different OS-level
+thread is a fatal error, even with `#:async-apply`.
 
 To make additional C functions available by linking them into Racket, add
 `--enable-emforeign=<file>` when running `configure`, where <file> is C
@@ -680,15 +690,15 @@ to link, such as `EM_LDFLAGS="-L[demo]/lib -ldemo"`. Supply code that
 uses `EM_JS` as an object file, because the linker does not find `EM_JS`
 functions in a library archive. Libraries must be
 compiled with `-s SUPPORT_LONGJMP=wasm` if they use `setjmp`, and with
-`-pthread` when Racket is configured with `--enable-pthread`. See
+`-pthread` unless Racket is configured without threads. See
 "cs/c/em-foreign.h" for more information.
 
 To support shared libraries, add `--enable-emdlopen` when running
 `configure`. Then, `ffi-lib` can load an Emscripten "side module", and
 `(ffi-lib #f)` can access functions that are exported by the C library
 and other code that is linked into Racket. Compile a side module with
-`emcc -s SIDE_MODULE=1 -o <name>.so`, and also use `-pthread` when
-Racket is configured with `--enable-pthread`. The library must be
+`emcc -s SIDE_MODULE=1 -o <name>.so`, and also use `-pthread` unless
+Racket is configured without threads. The library must be
 accessible in Emscripten's virtual filesystem, which means that it's in
 the current directory (or a subdirectory) when running in Node, or that
 it's included by using `EM_LDFLAGS` as described above; `ffi-lib` can

@@ -797,6 +797,7 @@ enable_mach
 enable_target
 enable_pb
 enable_pbchunk
+enable_wasm
 enable_emdlopen
 enable_emforeign
 enable_check
@@ -1490,6 +1491,7 @@ Optional Features:
   --enable-target=<mach>  cross-build for Chez Scheme machine type <mach>
   --enable-pb             build for platform without native-code backend
   --enable-pbchunk        enable C chunks for pb boot (enabled by default)
+  --enable-wasm           cross-build for WebAssembly via Emscripten
   --enable-emdlopen       support loading shared libraries with Emscripten
   --enable-emforeign=<file>  register foreign functions via C <file> with Emscripten
   --enable-check          enable extra safety checks for testing
@@ -2467,6 +2469,29 @@ ac_config_sub="$SHELL $ac_aux_dir/config.sub"  # Please don't use this var.
 ac_configure="$SHELL $ac_aux_dir/configure"  # Please don't use this var.
 
 
+
+# `--enable-wasm` implies a `--host` argument, so handle it before `host`
+# is used; the adjustments here are the same as for an explicit `--host`
+wasm_host_arg=
+if test "${enable_wasm}" = "yes" ; then
+  if test "${host_alias}" = "" ; then
+    host_alias=wasm32-unknown-emscripten
+    host=${host_alias}
+    ac_tool_prefix=${host_alias}-
+    cross_compiling=maybe
+    wasm_host_arg="--host=${host_alias}"
+  else
+    case "${host_alias}" in
+      *emscripten*)
+        ;;
+      *)
+        echo "configure: --enable-wasm is not compatible with --host=${host_alias}"
+        exit 1
+        ;;
+    esac
+  fi
+fi
+
 # Make sure we can run config.sub.
 $SHELL "$ac_aux_dir/config.sub" sun4 >/dev/null 2>&1 ||
   as_fn_error $? "cannot run $SHELL $ac_aux_dir/config.sub" "$LINENO" 5
@@ -2688,6 +2713,11 @@ fi
 # Check whether --enable-pbchunk was given.
 if test "${enable_pbchunk+set}" = set; then :
   enableval=$enable_pbchunk;
+fi
+
+# Check whether --enable-wasm was given.
+if test "${enable_wasm+set}" = set; then :
+  enableval=$enable_wasm;
 fi
 
 # Check whether --enable-emdlopen was given.
@@ -2981,6 +3011,10 @@ show_explicitly_disabled "${enable_compressboot}" "Compressed boot files"
 show_explicitly_enabled "${enable_xonx}" "Unix style"
 show_explicitly_enabled "${enable_libzo}" 'Compiled ".zo" files moved to lib'
 
+show_explicitly_enabled "${enable_wasm}" "WebAssembly"
+if test "${enable_wasm}" = "yes" -a "${enable_racket}" = "" -a "${enable_scheme}" = "" ; then
+  enable_racket=auto
+fi
 show_explicitly_set "${enable_racket}" "Racket"
 show_explicitly_set "${enable_scheme}" "Chez Scheme for build"
 show_explicitly_set "${enable_mach}" "machine type"
@@ -4870,11 +4904,17 @@ case "$host_os" in
       echo "configure: file for --enable-emforeign not found: ${EM_FOREIGN}"
       exit 1
     fi
-    # WebAssembly is supported only through a pb build
-    if test "${enable_pb}" = "" ; then
-      enable_pb=yes
+    MACH_OS=em
+    # Scheme code is compiled to WebAssembly by default, but a pb machine
+    # type is also supported
+    case "${enable_mach}" in
+      pb*|tpb*)
+        enable_pb=yes
+        ;;
+    esac
+    if test "${enable_pb}" = "yes" ; then
+      enable_pthread_by_default=no
     fi
-    enable_pthread_by_default=no
     # Suspending via JSPI requires WebAssembly-native `longjmp` support,
     # and the choice must be consistent for all objects
     PREFLAGS="$PREFLAGS -s SUPPORT_LONGJMP=wasm"
@@ -4950,7 +4990,7 @@ case "$MACH_HOST_CPU" in
     pb_machine_name="${thread_prefix}pb64l"
     ;;
   wasm32)
-    MACH=""
+    MACH="${thread_prefix}wasm32"
     pb_machine_name="${thread_prefix}pb32l"
     ;;
 esac
@@ -6466,7 +6506,7 @@ do
 done
 
 
-RKTIO_CONFIGURE_ARGS="${keep_configure_args} ${SUB_CONFIGURE_EXTRAS}"
+RKTIO_CONFIGURE_ARGS="${keep_configure_args} ${wasm_host_arg} ${SUB_CONFIGURE_EXTRAS}"
 
 
 

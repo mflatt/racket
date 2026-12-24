@@ -1768,6 +1768,17 @@ callable. With `--emdlopen`, trampolines and callables instead use the
 reserved slots that are described above, and "c/em-dlopen.js" makes a
 side module use the wrapped `pthread_create`.
 
+An application that links to the `twasm32` "libkernel.a" without JSPI
+(e.g., using `-s PROXY_TO_PTHREAD=1`, so that Scheme runs in a worker)
+can support side modules by loading them synchronously. In that case,
+link with `-s TABLE_BASE=<n>` to leave the first <n> slots of
+Emscripten's function table empty in every thread. The kernel detects
+the empty slots and uses them for trampolines and callables, instead of
+growing the table; otherwise, growing the table would interfere with
+Emscripten's dynamic linker, which expects a side module's functions to
+fit at the same place in every thread's table. The number of callables
+that exist at once is then limited to about <n>.
+
 # Changing the Version Number
 
 To change the version number, edit the `version` definition in

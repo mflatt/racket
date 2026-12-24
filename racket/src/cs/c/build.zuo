@@ -167,10 +167,12 @@
   ;; With threads, Racket's main thread runs in a worker that can block,
   ;; so there's no need to suspend via JSPI:
   (define em-threads? (and (glob-match? "t*" m) #t))
+  ;; Scheme code compiled to WebAssembly, instead of using pb and libffi?
+  (define em-wasm? (or (equal? m "wasm32") (equal? m "twasm32")))
   (define em-dlopen? (equal? (lookup 'EM_DLOPEN) "yes"))
   (define em-js-libs (append
-                      (if em-dlopen? (list (at-source "em-dlopen.js")) '())
-                      (if em-threads? (list (at-source "em-table.js")) '())))
+                      (if em-dlopen? (list (at-source "../../ChezScheme/c/em-dlopen.js")) '())
+                      (if (and em-threads? (not em-wasm?)) (list (at-source "em-table.js")) '())))
   ;; Functions that are intercepted by "em-console.c":
   (define em-wrapped (append '("read" "write" "poll" "isatty")
                              (if em-threads? '() '("rktio_poll_os_signal"))))
@@ -190,11 +192,19 @@
                  (if em-threads? "" "-s SINGLE_FILE=1")
                  ;; Support for `dlopen`, where the main module exports all symbols:
                  (if em-dlopen? "-s MAIN_MODULE=1" "")
-                 ;; Reserves table slots for libffi callbacks, see "em-table.js":
-                 (if em-threads? "-s TABLE_BASE=16384" "")
+                 ;; Reserves table slots for callbacks so that they don't interfere
+                 ;; with dynamic linking; see "em-table.js" for libffi callbacks
+                 ;; and "../../ChezScheme/c/pb.c" for wasm32 callables:
+                 (if (and em-threads? (or em-dlopen? (not em-wasm?))) "-s TABLE_BASE=16384" "")
+                 ;; A thread created by C code adds callables to its function table:
+                 (if (and em-threads? em-wasm?) "-Wl,--wrap=pthread_create" "")
+                 ;; "em-dlopen.js" makes shared libraries use the wrapper, but the
+                 ;; kernel is not compiled with `-fPIC`, so export it explicitly:
+                 (if (and em-threads? em-wasm? em-dlopen?) "-Wl,--export=__wrap_pthread_create" "")
                  (string-join (map (lambda (js) (build-shell "--js-library" (string->shell js))) em-js-libs))
-                 ;; libffi closures are added to the function table, and libffi's
-                 ;; JavaScript code uses these functions without declaring them:
+                 ;; Compiled Scheme code and/or callbacks are added to the function
+                 ;; table, and JavaScript code for the console and libffi uses these
+                 ;; functions without declaring them:
                  "-s ALLOW_TABLE_GROWTH=1"
                  "-s EXPORTED_FUNCTIONS=_main,_malloc,_free"
                  "-s EXPORTED_RUNTIME_METHODS=stackSave,stackAlloc,stackRestore"

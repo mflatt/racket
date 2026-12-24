@@ -9,6 +9,29 @@ AC_INIT([embed-boot.rkt])
 AC_CONFIG_HEADERS([cs_config.h])
 
 AC_CONFIG_AUX_DIR(../../lt)
+
+# `--enable-wasm` implies a `--host` argument, so handle it before `host`
+# is used; the adjustments here are the same as for an explicit `--host`
+wasm_host_arg=
+if test "${enable_wasm}" = "yes" ; then
+  if test "${host_alias}" = "" ; then
+    host_alias=wasm32-unknown-emscripten
+    host=${host_alias}
+    ac_tool_prefix=${host_alias}-
+    cross_compiling=maybe
+    wasm_host_arg="--host=${host_alias}"
+  else
+    case "${host_alias}" in
+      *emscripten*)
+        ;;
+      *)
+        echo "configure: --enable-wasm is not compatible with --host=${host_alias}"
+        exit 1
+        ;;
+    esac
+  fi
+fi
+
 AC_CANONICAL_SYSTEM
 
 AC_DISABLE_OPTION_CHECKING
@@ -27,6 +50,7 @@ AC_ARG_ENABLE(mach,       [  --enable-mach=<mach>    use Chez Scheme machine typ
 AC_ARG_ENABLE(target,     [  --enable-target=<mach>  cross-build for Chez Scheme machine type <mach>])
 AC_ARG_ENABLE(pb,         [  --enable-pb             build for platform without native-code backend])
 AC_ARG_ENABLE(pbchunk,    [  --enable-pbchunk        enable C chunks for pb boot (enabled by default)])
+AC_ARG_ENABLE(wasm,       [  --enable-wasm           cross-build for WebAssembly via Emscripten])
 AC_ARG_ENABLE(emdlopen,   [  --enable-emdlopen       support loading shared libraries with Emscripten])
 AC_ARG_ENABLE(emforeign,  [  --enable-emforeign=<file>  register foreign functions via C <file> with Emscripten])
 AC_ARG_ENABLE(check,      [  --enable-check          enable extra safety checks for testing])
@@ -85,6 +109,10 @@ show_explicitly_enabled "${enable_compressboot}" "Compressed boot files"
 show_explicitly_disabled "${enable_compressboot}" "Compressed boot files"
 show_explicitly_enabled "${enable_xonx}" "Unix style"
 m4_include(../ac/path_show.m4)
+show_explicitly_enabled "${enable_wasm}" "WebAssembly"
+if test "${enable_wasm}" = "yes" -a "${enable_racket}" = "" -a "${enable_scheme}" = "" ; then
+  enable_racket=auto
+fi
 show_explicitly_set "${enable_racket}" "Racket"
 show_explicitly_set "${enable_scheme}" "Chez Scheme for build"
 show_explicitly_set "${enable_mach}" "machine type"
@@ -429,11 +457,17 @@ case "$host_os" in
       echo "configure: file for --enable-emforeign not found: ${EM_FOREIGN}"
       exit 1
     fi
-    # WebAssembly is supported only through a pb build
-    if test "${enable_pb}" = "" ; then
-      enable_pb=yes
+    MACH_OS=em
+    # Scheme code is compiled to WebAssembly by default, but a pb machine
+    # type is also supported
+    case "${enable_mach}" in
+      pb*|tpb*)
+        enable_pb=yes
+        ;;
+    esac
+    if test "${enable_pb}" = "yes" ; then
+      enable_pthread_by_default=no
     fi
-    enable_pthread_by_default=no
     # Suspending via JSPI requires WebAssembly-native `longjmp` support,
     # and the choice must be consistent for all objects
     PREFLAGS="$PREFLAGS -s SUPPORT_LONGJMP=wasm"
@@ -509,7 +543,7 @@ case "$MACH_HOST_CPU" in
     pb_machine_name="${thread_prefix}pb64l"
     ;;
   wasm32)
-    MACH=""
+    MACH="${thread_prefix}wasm32"
     pb_machine_name="${thread_prefix}pb32l"
     ;;
 esac
@@ -966,7 +1000,7 @@ esac
 
 m4_include(../ac/rktio_keep.m4)
 
-RKTIO_CONFIGURE_ARGS="${keep_configure_args} ${SUB_CONFIGURE_EXTRAS}"
+RKTIO_CONFIGURE_ARGS="${keep_configure_args} ${wasm_host_arg} ${SUB_CONFIGURE_EXTRAS}"
 
 AC_SUBST(CC)
 AC_SUBST(CFLAGS)

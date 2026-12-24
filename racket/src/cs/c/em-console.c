@@ -19,6 +19,10 @@
       prototypes listed for pb in "../../ChezScheme/s/cmacros.ss" avoid
       libffi.
 
+      Only a pb build uses libffi. A foreign call in a wasm32 build
+      doesn't have a JavaScript frame, but using the same strategy for
+      both keeps things simpler.
+
    So, `read`, `write`, and `poll` never wait. A `poll` that should
    wait instead just records what to wait for, and then the actual wait
    happens in `rktio_poll_os_signal`, whose prototype doesn't need
