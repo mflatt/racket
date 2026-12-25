@@ -1619,8 +1619,8 @@ instructions. (An experiment with a `wasm32` variant of "pb.ss" that
 has 32 integer and 16 floating-point registers showed no improvement
 on benchmarks.) After all of the code objects for a compilation unit
 are assembled, "wasm32-gen.ss" compiles the instructions of each code
-object to a Wasm function body and appends the body to the code
-object along with a table of entry points. Entry points are the start
+object to a Wasm function body and replaces the instructions in the
+code object with the body and a table of entry points. Entry points are the start
 of the code, return points, and other addresses that are referenced
 from code in the same unit, such as multiple-value return points. A
 large code object, such as a big top-level form in a boot file, is
@@ -1630,10 +1630,15 @@ piece; otherwise, a Wasm engine's optimizing compiler can spend a long
 time on a large function that runs only once, and Node.js waits for
 that compilation to finish before exiting.
 
-The instructions are never interpreted. They remain in the code object
-because literals (which the GC relocates in place) and rp headers stay
-where the rest of Chez Scheme expects them, and so that each entry
-point has an address. When code is created by `fasl-read` or
+The pb instructions are discarded after compilation to Wasm. In their
+place, a code object starts with a dispatch word for each entry point,
+so that each entry point has an address, where the word for a return
+point is preceded by its rp header, as the rest of Chez Scheme
+expects. The dispatch words are followed by a word for each distinct
+literal, which the GC relocates in place. Offsets into the pb code are
+mapped to the new layout as Wasm is generated, and then relocations
+that refer to code in the same unit and return-point offsets recorded
+for the inspector are adjusted. When code is created by `fasl-read` or
 `compile`, the kernel (in "pb.c") collects the new function bodies
 into a module, instantiates it, adds its functions to the function
 table, and writes a dispatch word at each entry point: the function's

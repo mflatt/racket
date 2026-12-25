@@ -7,10 +7,12 @@
 ;; code objects of a compilation unit are assembled, each code
 ;; object's instructions are compiled to the bodies of Wasm functions,
 ;; one for each piece of the code object (where most code objects
-;; have a single piece), and the function bodies are appended to the
-;; code object's content along with a table of entry points:
+;; have a single piece). The code object's content is then replaced
+;; by just the parts of the pb code that are needed at run time,
+;; followed by the function bodies and a table of entry points:
 ;;
-;;     <instructions and rp headers>
+;;     <<rp header>? <dispatch word>>*  ; per entry point
+;;     <literal word>*                  ; per distinct literal
 ;;     <Wasm function body>* <padding to 4 bytes>
 ;;     <extra types>    ; optional, for foreign calls and callables;
 ;;                      ; see `extra-types-area`
@@ -19,10 +21,15 @@
 ;;     <body offset> <body length> <piece's entry count>  ; per piece
 ;;     <extra-types offset or 0> <number of pieces> <n> <magic> <installed>
 ;;
-;; The instructions are never interpreted. They're retained because
-;; literals (which are relocated by the GC) and rp headers stay in
-;; the code object where Chez Scheme expects them, and because each
-;; entry point needs an address within the code object.
+;; The pb instructions are not included. Each entry point needs an
+;; address within the code object, which is the address of its dispatch
+;; word; an rp header is immediately before its return point's word, as
+;; the rest of Chez Scheme expects; and literals are in the code object
+;; so that the GC can relocate them. Until the content is replaced,
+;; offsets refer to the pb code; `translate-code` maps them to offsets
+;; in the pruned content when generating Wasm, and references among the
+;; code objects of a compilation unit and return-point offsets for the
+;; inspector are adjusted at the end.
 ;;
 ;; When a code object is created by `fasl-read` or by `compile`, the
 ;; kernel collects its function bodies into a module, instantiates the
@@ -764,7 +771,9 @@
     ;; the word refers to, if any, as (n x) from a relocation
     ;; `named-self-ref?` indicates that the code refers to a variable
     ;; with the same name as the code
-    (define (translate-code items entries code lit-target named-self-ref?)
+    ;; Also returns a procedure that maps an offset in the pb code to an
+    ;; offset in the pruned content, and the pruned content as a code list
+    (define (translate-code items entries code lit-target named-self-ref? headers)
       (define n (vector-length items))
       (define (item-off k) (car (vector-ref items k)))
       (define (item-instr k) (cdr (vector-ref items k)))
@@ -841,7 +850,6 @@
           (let ([v (hashtable-keys ht)])
             (vector-sort! fx< v)
             v)))
-      (define code-bytes (if (fx= n 0) 0 (item-end (fx- n 1))))
       (define n-leaders (vector-length leaders))
       ;; A piece can start at a leader that is not reached by falling
       ;; through from a flag-setting instruction, since the flag is a local
@@ -907,6 +915,45 @@
                            (when (fx> (length es) slot-entries)
                              (sorry! 'wasm32 "too many entry points in a piece: ~s" (length es))))
                          piece-entries))
+
+      ;; The pruned content: a dispatch word for each entry, preceded by
+      ;; an rp header if the entry is a return point, and then a word for
+      ;; each distinct literal
+      (define new-offs (make-eqv-hashtable)) ; entry or literal offset -> new offset
+      (define (new-off off)
+        (or (hashtable-ref new-offs off #f)
+            (sorry! 'wasm32 "no new offset for ~s" off)))
+      (define new-size 0)
+      (define new-code-list
+        (let ([acc '()] [a 0])
+          (define (add! c size) (set! acc (cons c acc)) (set! a (fx+ a size)))
+          (define (add-entry! off)
+            (unless (hashtable-ref new-offs off #f)
+              (let ([h (assv off headers)])
+                (when h (for-each (lambda (c) (add! c ptr-bytes)) (cdr h))))
+              (hashtable-set! new-offs off a)
+              (add! (cons 'long 0) 4)))
+          (for-each add-entry! (list-sort fx< (apply append (vector->list piece-entries))))
+          (let ([ht (make-eq-hashtable)]) ; literal value -> list of (kind n . new-offset)
+            (do ([k 0 (fx+ k 1)]) ((fx= k n))
+              (when (fx= (instr-op (item-instr k)) (constant pb-literal))
+                (let* ([off (fx+ (item-off k) instr-bytes)]
+                       [r (or (lit-target off) (sorry! 'wasm32 "literal without relocation"))]
+                       [d (car r)] [x (cadr r)]
+                       [code? (eq? (car x) 'code)]
+                       [key (cond [code? x] [(eq? (car x) 'closure) (cdr x)] [else (cadr x)])]
+                       [kind (if code? 'code (car x))]
+                       [old (find (lambda (e) (and (eq? (car e) kind) (eqv? (cadr e) d)))
+                                  (hashtable-ref ht key '()))])
+                  (if old
+                      (hashtable-set! new-offs off (cddr old))
+                      (begin
+                        (hashtable-update! ht key (lambda (l) (cons (cons* kind d a) l)) '())
+                        (hashtable-set! new-offs off a)
+                        (add! (cons 'long 0) ptr-bytes)
+                        (set! acc (cons (list 'pb-abs d x) acc))))))))
+          (set! new-size a)
+          (reverse acc)))
 
       ;; Translates one piece: the blocks whose leaders are in [lo, hi),
       ;; where `hi` is #f for the last piece. Returns a bytevector for
@@ -1265,7 +1312,7 @@
               (when local?
                 ;; target is a local entry of this code object: go directly
                 ;; to the block for the entry, since registers are in locals
-                (get L-ret) (get L-base) (op #x6B) (i32 code-bytes) (op #x49)
+                (get L-ret) (get L-base) (op #x6B) (i32 new-size) (op #x49)
                 (op #x04) (op #x40) (push! 'if)
                 (get L-ret) (mem #x28 0) (i32 slot-entries) (op #x71) (set L-t0)
                 (get L-t0) (i32 n-local) (op #x49)
@@ -1294,7 +1341,7 @@
               (get L-t0) (i32 entry-sub-bits) (op #x76)
               (op #x13) (uleb o 0) (uleb o code-table))) ; return_call_indirect
           (define (emit-exit-at off)
-            (get L-base) (i32 off) (op #x6A)
+            (get L-base) (i32 (new-off off)) (op #x6A)
             (emit-exit))
           (define (emit-c-return)
             (let ([s (next-site!)])
@@ -1563,7 +1610,7 @@
                      (set! live-mask payload)))
                  #t]
                 [(literal)
-                 (get L-base) (mem #x28 (fx+ off instr-bytes)) (set-r (d-dest instr)) #t]
+                 (get L-base) (mem #x28 (new-off (fx+ off instr-bytes))) (set-r (d-dest instr)) #t]
                 [(mov16)
                  (let ([keep? (cadr info)] [shift (caddr info)] [d (d-dest instr)] [imm (di-imm/u instr)])
                    (cond
@@ -1699,7 +1746,7 @@
                  (emit-exit)
                  #f]
                 [(adr)
-                 (get L-base) (i32 (fx+ off instr-bytes (fx* instr-bytes (adr-imm instr)))) (op #x6A)
+                 (get L-base) (i32 (new-off (fx+ off instr-bytes (fx* instr-bytes (adr-imm instr))))) (op #x6A)
                  (set-r (d-dest instr))
                  #t]
                 [(call)
@@ -1821,7 +1868,7 @@
               [(fx< x n-entries)
                ;; entry stub
                (emit-load-regs (load-set x))
-               (get L-ip) (i32 (list-ref entries x)) (op #x6B) (set L-base)
+               (get L-ip) (i32 (new-off (list-ref entries x))) (op #x6B) (set L-base)
                (emit-branch (car (vector-ref node-arms x)) #f)]
               [else
                (let* ([j (vector-ref node-block x)] [term (vector-ref block-term j)] [arms (vector-ref node-arms x)])
@@ -1964,20 +2011,44 @@
              (if (fx= off 0)
                  named-self-ref?
                  (and (call-kind off) #t))))
-      (let loop ([p 0])
-        (if (fx= p n-pieces)
-            '()
-            (let*-values ([(es) (vector-ref piece-entries p)]
-                          [(local-es other-es) (if (fx= n-pieces 1)
-                                                   (partition maybe-local-entry? es)
-                                                   (values '() es))]
-                          [(local-es other-es) (if (fx<= (length local-es) max-local-entries)
-                                                   (values local-es other-es)
-                                                   (values '() es))])
-              (let ([es (append local-es other-es)])
-                (set! current-piece p)
-                (cons (cons es (translate-piece (vector-ref starts p) (piece-end p) es (length local-es)))
-                      (loop (fx+ p 1))))))))
+      (define pieces
+        (let loop ([p 0])
+          (if (fx= p n-pieces)
+              '()
+              (let*-values ([(es) (vector-ref piece-entries p)]
+                            [(local-es other-es) (if (fx= n-pieces 1)
+                                                     (partition maybe-local-entry? es)
+                                                     (values '() es))]
+                            [(local-es other-es) (if (fx<= (length local-es) max-local-entries)
+                                                     (values local-es other-es)
+                                                     (values '() es))])
+                (let ([es (append local-es other-es)])
+                  (set! current-piece p)
+                  (cons (cons (map new-off es) (translate-piece (vector-ref starts p) (piece-end p) es (length local-es)))
+                        (loop (fx+ p 1))))))))
+      (values pieces (lambda (off) (hashtable-ref new-offs off #f)) new-code-list new-size))
+
+    ;; The words of each rp header, as a list of (entry-offset word ...)
+    (define (rp-headers size code-list toplinks bv)
+      (let ([ht (make-eqv-hashtable)]) ; offset -> code-list word
+        (let loop ([c* code-list] [a 0])
+          (unless (null? c*)
+            (let ([c (car c*)])
+              (case (car c)
+                [(byte) (loop (cdr c*) (fx+ a 1))]
+                [(word) (loop (cdr c*) (fx+ a 2))]
+                [(long code-top-link abs) (hashtable-set! ht a c) (loop (cdr c*) (fx+ a 4))]
+                [(quad) (loop (cdr c*) (fx+ a 8))]
+                [else (loop (cdr c*) a)]))))
+        (map (lambda (p)
+               (let ([end (fx+ p (fx* 2 ptr-bytes))]
+                     [start (if (fx= 1 (fxand 1 (bytevector-u8-ref bv (fx+ p ptr-bytes))))
+                                p
+                                (fx- p (fx* 2 ptr-bytes)))])
+                 (cons end
+                       (let loop ([a start])
+                         (if (fx= a end) '() (cons (hashtable-ref ht a #f) (loop (fx+ a ptr-bytes))))))))
+             toplinks)))
 
     ;; ------------------------------------------------------------
     ;; Attaching Wasm to code records
@@ -2024,6 +2095,7 @@
 
     (lambda (func*)
       (let ([codes (map (lambda (func) ($c-func-code-record func)) func*)]
+            [code-maps (make-eq-hashtable)]     ; code record -> offset map
             [extra-entries (make-eq-hashtable)]) ; code record -> list of offsets
         (let ([images
                (map (lambda (c)
@@ -2086,40 +2158,72 @@
                                    [else (cons (car l) (loop (cdr l)))]))))])
                (set! extra-types '())
                (set! extra-sites '())
-               (let* ([pieces (if (null? entries) '() (translate-code items entries c lit-target self-ref?))]
-                      [bodies (map cdr pieces)]
-                      [body-len (apply fx+ (map bytevector-length bodies))]
-                      [pad (fxand (fx- 4 (fxand body-len 3)) 3)]
-                      [stub (let ([types (callable-types c items lit-target)])
-                              (and types
-                                   (let-values ([(type body) (callable-stub types)])
-                                     (cons type body))))]
-                      [types-area (extra-types-area (map bytevector-length bodies) size stub)]
-                      [types-len (length types-area)]
-                      [all-entries (apply append (map car pieces))]
-                      [n (length all-entries)]
-                      [m (length pieces)]
-                      [extra (append
-                              (apply append
-                                     (map (lambda (body) (map (lambda (b) (cons 'byte b)) (bytevector->u8-list body)))
-                                          bodies))
-                              (make-list pad '(byte . 0))
-                              (map (lambda (b) (cons 'byte b)) types-area)
-                              (map (lambda (e) (cons 'long e)) all-entries)
-                              ;; per piece: body offset, body length, entry count
-                              (let loop ([pieces pieces] [offset size])
-                                (if (null? pieces)
-                                    '()
-                                    (let ([len (bytevector-length (cdar pieces))])
-                                      (cons* (cons 'long offset)
-                                             (cons 'long len)
-                                             (cons 'long (length (caar pieces)))
-                                             (loop (cdr pieces) (fx+ offset len))))))
-                              (list (cons 'long (if (fx= types-len 0) 0 (fx+ size body-len pad)))
-                                    (cons 'long m)
-                                    (cons 'long n)
-                                    (cons 'long magic)
-                                    (cons 'long 0)))])       ; set when installed
-                 (set-car! (list-tail c 7) (append (code-record-code-list c) extra))
-                 (set-car! (list-tail c 6) (fx+ size body-len pad types-len (fx* 4 n) (fx* 12 m) 20)))))
-           codes images))))))
+               (let*-values ([(pieces code-map new-code-list size)
+                              (if (null? entries)
+                                  (values '() #f (code-record-code-list c) size)
+                                  (translate-code items entries c lit-target self-ref?
+                                                  (rp-headers size (code-record-code-list c) toplinks bv)))])
+                 (when code-map (hashtable-set! code-maps c code-map))
+                 (let* ([bodies (map cdr pieces)]
+                        [body-len (apply fx+ (map bytevector-length bodies))]
+                        [pad (fxand (fx- 4 (fxand body-len 3)) 3)]
+                        [stub (let ([types (callable-types c items lit-target)])
+                                (and types
+                                     (let-values ([(type body) (callable-stub types)])
+                                       (cons type body))))]
+                        [types-area (extra-types-area (map bytevector-length bodies) size stub)]
+                        [types-len (length types-area)]
+                        [all-entries (apply append (map car pieces))]
+                        [n (length all-entries)]
+                        [m (length pieces)]
+                        [extra (append
+                                (apply append
+                                       (map (lambda (body) (map (lambda (b) (cons 'byte b)) (bytevector->u8-list body)))
+                                            bodies))
+                                (make-list pad '(byte . 0))
+                                (map (lambda (b) (cons 'byte b)) types-area)
+                                (map (lambda (e) (cons 'long e)) all-entries)
+                                ;; per piece: body offset, body length, entry count
+                                (let loop ([pieces pieces] [offset size])
+                                  (if (null? pieces)
+                                      '()
+                                      (let ([len (bytevector-length (cdar pieces))])
+                                        (cons* (cons 'long offset)
+                                               (cons 'long len)
+                                               (cons 'long (length (caar pieces)))
+                                               (loop (cdr pieces) (fx+ offset len))))))
+                                (list (cons 'long (if (fx= types-len 0) 0 (fx+ size body-len pad)))
+                                      (cons 'long m)
+                                      (cons 'long n)
+                                      (cons 'long magic)
+                                      (cons 'long 0)))])       ; set when installed
+                   (set-car! (list-tail c 7) (append new-code-list extra))
+                   (set-car! (list-tail c 6) (fx+ size body-len pad types-len (fx* 4 n) (fx* 12 m) 20))))))
+           codes images)
+          ;; Now that all layouts are known, adjust references to code
+          (for-each
+           (lambda (c)
+             (define (adjust n x)
+               (let ([m (and (pair? x) (eq? (car x) 'code) (hashtable-ref code-maps x #f))])
+                 (if (and m (fx>= n (constant code-data-disp)))
+                     (fx+ (or (m (fx- n (constant code-data-disp)))
+                              (sorry! 'wasm32 "no new offset for reference ~s" n))
+                          (constant code-data-disp))
+                     n)))
+             (set-car! (list-tail c 7)
+                       (map (lambda (i)
+                              (record-case i
+                                [(abs pb-abs) (n x) (list (car i) (adjust n x) x)]
+                                [else i]))
+                            (code-record-code-list c)))
+             (let ([info (list-ref c 8)] [m (hashtable-ref code-maps c #f)])
+               (include "types.ss")
+               (when (and m (code-info? info) (code-info-rpis info))
+                 (let ([v (code-info-rpis info)])
+                   (do ([i 0 (fx+ i 1)]) ((fx= i (vector-length v)))
+                     (let* ([r (vector-ref v i)]
+                            [o (m (fx- (rp-info-offset r) (constant code-data-disp)))])
+                       (unless o (sorry! 'wasm32 "no new offset for return point"))
+                       (vector-set! v i (make-rp-info (fx+ o (constant code-data-disp))
+                                                      (rp-info-src r) (rp-info-sexpr r) (rp-info-mask r)))))))))
+           codes))))))

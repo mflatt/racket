@@ -52,8 +52,8 @@ static instruction_t *call_from; static void *call_to;
 
 #ifdef WASM32
 /* Code compiled directly to Wasm (see "wasm32-gen.ss"): each code
-   object has a Wasm function body after its instructions, and the
-   instructions are not interpreted. A function is called with the
+   object has a Wasm function body in place of pb instructions. A
+   function is called with the
    machine state, the address of an entry point in its code object,
    and the entry's index; it returns 0 to return to C, and otherwise
    it transfers control by a tail call. */
