@@ -523,8 +523,9 @@ flag, which compiles Scheme code directly to WebAssembly:
 
 The machine type is wasm32, or twasm32 if `--threads` is also
 supplied. Running Scheme code requires a WebAssembly engine with tail
-calls and JSPI (JavaScript Promise Integration). The `--wasm` flag
-implies `--emscripten`.
+calls and JSPI (JavaScript Promise Integration), and twasm32 also
+requires typed function references. The `--wasm` flag implies
+`--emscripten`.
 
 Alternatively, use the `--emscripten` flag without `--wasm` and
 optionally with `--pb` to build the pb (portable bytecode) machine

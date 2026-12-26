@@ -39,12 +39,16 @@
 ;; within the piece (so a piece has at most 4095 entries). A jump to
 ;; an address in
 ;; Scheme code reads the word at that address and tail-calls the
-;; function with the address and entry index. A function computes its
+;; function with the address. A function computes its
 ;; code object's location from the address that it receives, so code
 ;; can be moved by the GC or copied without being retranslated.
 ;;
-;; Each function has the type (machine-state, address, entry) -> i32,
-;; and it returns 0 only to return to C (via the `pb-return`
+;; Each function has the type (machine-state, address, register ...)
+;; -> i32, where the registers are `wasm32-param-regs`. At a transfer,
+;; those registers are passed as arguments, and the thread context's
+;; copies are stale; other registers are passed in the thread context.
+;; A function with multiple entries gets the entry index by reading
+;; the dispatch word again. A function returns 0 only to return to C (via the `pb-return`
 ;; instruction); otherwise, all transfers are tail calls. The type
 ;; section of every module starts the same way: type 0 is the function
 ;; type, and type 1+i is the type for pb call prototype i; the kernel
@@ -77,7 +81,7 @@
     ;; live at those entries must be kept in locals at every exit that
     ;; might transfer locally
     (define max-local-entries 32)
-    (define magic #x326D7377) ; "wsm2", changed when the trailer layout changes
+    (define magic #x336D7377) ; "wsm3", changed when the trailer layout changes
 
     (define regs-offset 0)
     (define fpregs-offset (fx- (constant tc-pb-fpregs-disp) (constant tc-pb-regs-disp)))
@@ -674,6 +678,13 @@
     (define-thread-local extra-types '())
     (define-thread-local extra-sites '())
     (define-thread-local current-piece 0)
+
+    ;; Direct calls in the code object being translated, for transfers
+    ;; to other code objects in the same compilation unit, as (piece
+    ;; body-offset . literal-offset): the kernel uses the address in the
+    ;; literal word to find the target's function in the same module,
+    ;; and it patches the 5-byte LEB128 function index in the body
+    (define-thread-local direct-calls '())
     (define (extra-type-index bytes)
       (let loop ([l extra-types] [i (fx- (length extra-types) 1)])
         (cond
@@ -744,21 +755,31 @@
 
     (define L-ms 0)
     (define L-ip 1)
-    (define L-sub 2)
-    (define L-flag 3)
-    (define L-base 4)
-    (define L-pc 5)
-    (define L-ret 6)
-    (define L-t0 7)
-    (define L-t1 8)
-    (define L-t2 9)
-    (define L-t3 10)
-    (define L-r0 11)  ; i32 registers
-    (define L-i64 (fx+ L-r0 n-regs))
+    (define param-regs (constant wasm32-param-regs)) ; parameters start at 2
+    (define L-sub (fx+ 2 (length param-regs)))
+    (define L-flag (fx+ L-sub 1))
+    (define L-base (fx+ L-sub 2))
+    (define L-pc (fx+ L-sub 3))
+    (define L-ret (fx+ L-sub 4))
+    (define L-t0 (fx+ L-sub 5))
+    (define L-t1 (fx+ L-sub 6))
+    (define L-t2 (fx+ L-sub 7))
+    (define L-t3 (fx+ L-sub 8))
+    (define L-r0 (fx+ L-sub 9))  ; other i32 registers
+    (define L-i64 (fx+ L-r0 (fx- n-regs (length param-regs))))
+    (define reg-locals ; register -> local
+      (let ([vec (make-vector n-regs #f)])
+        (do ([l param-regs (cdr l)] [i 2 (fx+ i 1)]) ((null? l)) (vector-set! vec (car l) i))
+        (let loop ([k 0] [i L-r0])
+          (cond
+            [(fx= k n-regs) vec]
+            [(vector-ref vec k) (loop (fx+ k 1) i)]
+            [else (vector-set! vec k i) (loop (fx+ k 1) (fx+ i 1))]))))
     (define L-f0 (fx+ L-i64 1))  ; f64 registers
     (define L-ftmp (fx+ L-f0 n-fpregs))
-    (define (R k) (fx+ L-r0 k))
+    (define (R k) (vector-ref reg-locals k))
     (define (bit k) (bitwise-arithmetic-shift-left 1 k))
+    (define param-mask (fold-left (lambda (m k) (bitwise-ior m (bit k))) 0 param-regs))
     (define (F k) (fx+ L-f0 k))
 
     ;; Translates the decoded items of a code object, given its entry
@@ -801,6 +822,13 @@
                            (if (eq? (cadr r) code)
                                (fx- (car r) (constant code-data-disp))
                                'other)))))))
+      ;; For a `b-reg` at item k, the offset of the literal word that
+      ;; supplies the target, if the target is in another code object of
+      ;; the same compilation unit
+      (define (direct-jump-literal k)
+        (and (eq? (known-jump-target k) 'other)
+             (let* ([off (fx+ (item-off (fx- k 1)) instr-bytes)] [x (cadr (lit-target off))])
+               (and (pair? x) (eq? (car x) 'code) off))))
       ;; For a `stack-call` at item k whose type description is in
       ;; register r, finds the description as loaded by a recent
       ;; `literal` instruction, or returns #f
@@ -1300,9 +1328,11 @@
           (define (get-f k) (ev! (cons 'use (bit (fx+ n-regs k)))) (get (F k)))
           (define (set-f k) (ev! (cons 'def (bit (fx+ n-regs k)))) (set (F k)))
           (define nonlocal-exit? #f) ; set for an exit to a known target in other code
+          (define direct-literal #f) ; set for an exit that can be a direct call
           (define (emit-exit) ; target address on stack
-            (let ([s (next-site!)] [mask (take-live-mask!)] [local? (and local-entries? (not nonlocal-exit?))])
+            (let ([s (next-site!)] [mask (take-live-mask!)] [local? (and local-entries? (not nonlocal-exit?))] [lit direct-literal])
               (set! nonlocal-exit? #f)
+              (set! direct-literal #f)
               ;; registers outside `mask` are dead at the target, so they
               ;; need not be kept in locals for a local transfer or stored
               ;; for a non-local one
@@ -1323,29 +1353,43 @@
                 (pop!) (op #x0B))
               (emit-store-regs (store-set s))
               ;; otherwise, tail call the target's function
-              (get L-ret) (mem #x28 0) (set L-t0)
-              (when threaded?
-                ;; if the slot is beyond this thread's table, return to
-                ;; `S_pb_interp` via a helper that grows the table
-                (get L-t0) (i32 entry-sub-bits) (op #x76)
-                (op #xFC) (uleb o 16) (uleb o code-table) ; table.size
-                (op #x49) (op #x45)
-                (op #x04) (op #x40) (push! 'if)
-                (get L-ms) (get L-ret)
-                (get L-t0) (i32 slot-entries) (op #x71)
-                (op #x23) (uleb o 0) (mem #x28 (fx* helper-resync 4))
-                (op #x13) (uleb o 0) (uleb o 0) ; return_call_indirect via table 0
-                (pop!) (op #x0B))
-              (get L-ms) (get L-ret)
-              (get L-t0) (i32 slot-entries) (op #x71)
+              (if lit
+                  (emit-direct-call lit)
+                  (emit-indirect-call))))
+          (define (emit-direct-call lit)
+            (get L-ms) (get L-ret) (for-each (lambda (k) (get (R k))) param-regs)
+            (op #x12) ; return_call
+            (when an
+              (set! direct-calls (cons (cons* current-piece (port-position o) (new-off lit)) direct-calls)))
+            ;; function index, to be patched
+            (put-u8 o #x80) (put-u8 o #x80) (put-u8 o #x80) (put-u8 o #x80) (put-u8 o 0))
+          (define (emit-indirect-call)
+            (get L-ret) (mem #x28 0) (set L-t0)
+            (when threaded?
+              ;; if the slot is beyond this thread's table, return to
+              ;; `S_pb_interp` via a helper that grows the table; getting
+              ;; the table's size takes several loads, so first check
+              ;; whether the slot is in the part that is always present
+              (get L-t0) (i32 (bitwise-arithmetic-shift-left (constant wasm32-initial-table-size) entry-sub-bits))
+              (op #x4F) (op #x04) (op #x40) (push! 'if) ; i32.ge_u
               (get L-t0) (i32 entry-sub-bits) (op #x76)
-              (op #x13) (uleb o 0) (uleb o code-table))) ; return_call_indirect
+              (op #xFC) (uleb o 16) (uleb o code-table) ; table.size
+              (op #x49) (op #x45)
+              (op #x04) (op #x40) (push! 'if)
+              (get L-ms) (get L-ret) (for-each (lambda (k) (get (R k))) param-regs)
+              (op #x23) (uleb o 0) (mem #x28 (fx* helper-resync 4))
+              (op #x13) (uleb o 0) (uleb o 0) ; return_call_indirect via table 0
+              (pop!) (op #x0B)
+              (pop!) (op #x0B))
+            (get L-ms) (get L-ret) (for-each (lambda (k) (get (R k))) param-regs)
+            (get L-t0) (i32 entry-sub-bits) (op #x76)
+            (op #x13) (uleb o 0) (uleb o code-table)) ; return_call_indirect
           (define (emit-exit-at off)
             (get L-base) (i32 (new-off off)) (op #x6A)
             (emit-exit))
           (define (emit-c-return)
             (let ([s (next-site!)])
-              (ev! (list 'exit s (fx> extra 0) -1))
+              (ev! (list 'return s (fx> extra 0)))
               (emit-store-regs (store-set s))
               (i32 0)
               (op #x0F)))
@@ -1729,6 +1773,7 @@
                  #t]
                 [(b-reg)
                  (set! nonlocal-exit? (eq? (known-jump-target k) 'other))
+                 (set! direct-literal (direct-jump-literal k))
                  (case (cadr info)
                    [(always) (get-r (dr-reg instr)) (emit-exit) #f]
                    [else
@@ -1866,7 +1911,9 @@
                     (uleb o (depth-of (cons 'block 0))))]
                  [else (emit-branch 0 #f)])]
               [(fx< x n-entries)
-               ;; entry stub
+               ;; entry stub; the context's copies of parameter registers
+               ;; are stale, as if they were modified here
+               (ev! (cons 'def param-mask))
                (emit-load-regs (load-set x))
                (get L-ip) (i32 (new-off (list-ref entries x))) (op #x6B) (set L-base)
                (emit-branch (car (vector-ref node-arms x)) #f)]
@@ -1902,6 +1949,8 @@
                (pop!) (op #x0B)
                (do-tree (car ys))]))
           ;; ---- function body ----
+          (when root-dispatches?
+            (get L-ip) (mem #x28 0) (i32 slot-entries) (op #x71) (set L-sub))
           (when (vector-ref loop-header root) (get L-sub) (set L-pc))
           (do-tree root)
           (op #x00) ; unreachable
@@ -1929,7 +1978,12 @@
                           [(exit)
                            ;; store modified registers that may be live at the target
                            (let ([s (cadr e)])
-                             (vector-set! stores s (bitwise-ior (bitwise-and mod (cadddr e)) (vector-ref stores s))))
+                             (vector-set! stores s (bitwise-ior (bitwise-and mod (cadddr e) (bitwise-not param-mask))
+                                                                (vector-ref stores s))))
+                           (ev-loop (cdr es) mod)]
+                          [(return)
+                           (let ([s (cadr e)])
+                             (vector-set! stores s (bitwise-ior mod (vector-ref stores s))))
                            (ev-loop (cdr es) mod)]
                           [(call)
                            (let ([s (cadr e)]) (vector-set! stores s (bitwise-ior mod (vector-ref stores s))))
@@ -1955,7 +2009,12 @@
                                  (case (car e)
                                    [(use) (bitwise-ior live (cdr e))]
                                    [(def) (bitwise-and live (bitwise-not (cdr e)))]
-                                   [(exit) (let ([st (vector-ref stores (cadr e))]) (if (caddr e) (bitwise-ior live st) st))]
+                                   [(exit)
+                                    ;; parameter registers are passed even if unmodified
+                                    (let ([st (bitwise-ior (vector-ref stores (cadr e))
+                                                           (bitwise-and (cadddr e) param-mask))])
+                                      (if (caddr e) (bitwise-ior live st) st))]
+                                   [(return) (let ([st (vector-ref stores (cadr e))]) (if (caddr e) (bitwise-ior live st) st))]
                                    [(goto) (let ([li (vector-ref livein (cadr e))]) (if (caddr e) (bitwise-ior live li) li))]
                                    [(goto-entries)
                                     (bitwise-ior live
@@ -1977,7 +2036,7 @@
             ;; locals: i32 temporaries and registers, an i64 temporary,
             ;; and f64 registers and temporary
             (uleb o 3)
-            (uleb o (fx- L-i64 L-flag)) (put-u8 o I32)
+            (uleb o (fx- L-i64 L-sub)) (put-u8 o I32)
             (uleb o 1) (put-u8 o I64)
             (uleb o (fx+ n-fpregs 1)) (put-u8 o F64)
             (emit-body o an)
@@ -2053,13 +2112,16 @@
     ;; ------------------------------------------------------------
     ;; Attaching Wasm to code records
 
-    ;; The extra function types of a code object, as bytes: the number
-    ;; of types, the number of sites, each site as a content offset and
-    ;; type index, the byte length of the encoded types, the encoded
+    ;; The extra function types and direct calls of a code object, as
+    ;; bytes: the number of types, the number of sites, the number of
+    ;; direct calls, each site as a content offset and type index, each
+    ;; direct call as the content offset of the function index to patch
+    ;; and of the literal word for the target, the byte length of the encoded types, the encoded
     ;; types padded to a multiple of 4 bytes, and a callable's stub (see
-    ;; `callable-stub`); or empty if there are no extra types and no stub
+    ;; `callable-stub`); or empty if there are no extra types, no direct
+    ;; calls, and no stub
     (define (extra-types-area body-lens content-offset stub)
-      (if (and (null? extra-types) (not stub))
+      (if (and (null? extra-types) (null? direct-calls) (not stub))
           '()
           (let* ([body-offsets (let loop ([lens body-lens] [off content-offset])
                                  (if (null? lens) '() (cons off (loop (cdr lens) (fx+ off (car lens))))))]
@@ -2068,11 +2130,17 @@
                                         (fxand (fxsrl n 16) #xFF) (fxand (fxsrl n 24) #xFF)))])
             (append (u32 (length extra-types))
                     (u32 (length extra-sites))
+                    (u32 (length direct-calls))
                     (apply append
                            (map (lambda (site)
                                   (append (u32 (fx+ (list-ref body-offsets (car site)) (cadr site)))
                                           (u32 (cddr site))))
                                 (reverse extra-sites)))
+                    (apply append
+                           (map (lambda (call)
+                                  (append (u32 (fx+ (list-ref body-offsets (car call)) (cadr call)))
+                                          (u32 (cddr call))))
+                                (reverse direct-calls)))
                     (u32 (length type-bytes))
                     type-bytes
                     (pad4 type-bytes)
@@ -2158,6 +2226,7 @@
                                    [else (cons (car l) (loop (cdr l)))]))))])
                (set! extra-types '())
                (set! extra-sites '())
+               (set! direct-calls '())
                (let*-values ([(pieces code-map new-code-list size)
                               (if (null? entries)
                                   (values '() #f (code-record-code-list c) size)

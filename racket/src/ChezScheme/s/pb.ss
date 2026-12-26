@@ -212,15 +212,18 @@
             (values etree tail)))]))
 
   ;; A live mark has bits 0-15 for registers and bits 16-23 for fp
-  ;; registers. The mark always includes the reserved registers and
-  ;; %ac0, %xp, %ts, %td, and %cp, which can be used implicitly, which
-  ;; also makes the mark nonzero.
+  ;; registers. The mark always includes the reserved registers, which
+  ;; also makes the mark nonzero, and %ac0, %xp, and %cp, which can be
+  ;; used implicitly: a jump through a symbol's `pvalue` can reach the
+  ;; handler for a non-procedure, which expects the symbol in %xp. Code
+  ;; that is reached by a jump never expects a value in %ts or %td
+  ;; unless the jump lists it as live.
   (define live-regs->mark
     (lambda (regs)
       (fold-left (lambda (mask r)
                    (let ([i (reg-mdinfo r)])
                      (fxior mask (fxsll 1 (if (eq? (reg-type r) 'fp) (fx+ i 16) i)))))
-                 #x1FF
+                 #x13F
                  regs)))
 
   (define md-handle-jump*

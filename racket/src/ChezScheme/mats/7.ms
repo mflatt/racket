@@ -6516,3 +6516,33 @@ evaluating module init
          (let loop ([n 1000]) (or (= n 0) (loop (- n 1))))
          #f))
  )
+
+(mat interrupted-code-read
+  ; an error while a code object is being read must not leave the partially
+  ; read object where a collection or a later load can find it
+  (begin
+    (with-output-to-file "testfile-icr.ss"
+      (lambda ()
+        (pretty-print
+          '(define-record-type icr-pt (fields a b c)
+             (nongenerative #{icr-pt mq2ro7w0e0pdkxz1-1})))
+        (pretty-print
+          '(define (icr-use x) (list (make-icr-pt 1 2 3) (icr-pt? x) (icr-pt-c x)))))
+      'replace)
+    (separate-compile 'icr)
+    (eval '(define-record-type icr-pt (fields a b)
+             (nongenerative #{icr-pt mq2ro7w0e0pdkxz1-1})))
+    #t)
+  (let loop ([i 0])
+    (or (= i 20)
+        (and (guard (c [(and (message-condition? c)
+                             (equal? (condition-message c) "incompatible record type ~s in ~a"))
+                        #t])
+               (load "testfile-icr.so")
+               #f)
+             (begin
+               (collect)
+               (eqv? ((interpret `(lambda (x) (+ x ,i))) 1) (+ i 1)))
+             (eqv? ((compile `(lambda (x) (+ x ,i))) 1) (+ i 1))
+             (loop (+ i 1)))))
+)

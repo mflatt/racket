@@ -55,19 +55,25 @@ static instruction_t *call_from; static void *call_to;
    object has a Wasm function body in place of pb instructions. A
    function is called with the
    machine state, the address of an entry point in its code object,
-   and the entry's index; it returns 0 to return to C, and otherwise
-   it transfers control by a tail call. */
+   and the registers in `WASM32_PARAM_REGS`, whose values in the
+   machine state are stale; it returns 0 to return to C, and otherwise
+   it transfers control by a tail call. All registers are up-to-date
+   in the machine state when a function returns or calls C. */
 # include <emscripten.h>
 # include <emscripten/stack.h>
 
-typedef uptr (*wasm32_func_t)(machine_state *ms, uptr ip, int sub);
+# define PARAM_REG_DECL(k) , uptr r ## k
+# define PARAM_REG_TYPE(k) , uptr
+# define PARAM_REG_ARG(k) , regs[k]
+# define PARAM_REG_SAVE(k) regs[k] = r ## k;
+typedef uptr (*wasm32_func_t)(machine_state *ms, uptr ip WASM32_PARAM_REGS(PARAM_REG_DECL));
 
 # define WASM32_SUB_BITS 12
-# define WASM32_SUB_MASK ((1 << WASM32_SUB_BITS) - 1)
 # define WASM32_MAX_SLOT (1 << (32 - WASM32_SUB_BITS))
 /* The magic number changes with the trailer layout, so that code
    compiled for a different layout is detected */
-# define WASM32_MAGIC 0x326D7377 /* "wsm2" */
+# define WASM32_MAGIC 0x336D7377 /* "wsm3" */
+# define WASM32_OLD_MAGIC2 0x326D7377 /* "wsm2" */
 # define WASM32_OLD_MAGIC 0x6D736177 /* "wasm" */
 
 /* Each installed batch of code objects is a module whose functions
@@ -222,10 +228,10 @@ static __thread U32 table_size; /* size of this thread's table for compiled code
 static U32 reserved_slots; /* 0 => not yet determined, 1 => none */
 # define TRAMPOLINE_RESERVED_SLOT 1
 
-static __thread uptr (*trampoline)(machine_state *ms, uptr ip, int sub, U32 slot);
+static __thread uptr (*trampoline)(machine_state *ms, uptr ip WASM32_PARAM_REGS(PARAM_REG_DECL), U32 slot);
 
-static uptr resync(machine_state *ms, uptr ip, int sub);
-static uptr stub(machine_state *ms, uptr ip, int sub);
+static uptr resync(machine_state *ms, uptr ip WASM32_PARAM_REGS(PARAM_REG_DECL));
+static uptr stub(machine_state *ms, uptr ip WASM32_PARAM_REGS(PARAM_REG_DECL));
 
 EM_JS(int, wasm32_find_reserved_slots, (void), {
   var i = 1;
@@ -239,18 +245,27 @@ EM_JS(int, wasm32_find_reserved_slots, (void), {
    pthread, and the table and trampoline are kept with the worker, so
    that growing Emscripten's table again does not take a slot that is
    allocated to a callable. */
-EM_JS(int, wasm32_thread_init, (void *stub, int reserved_slot), {
+EM_JS(int, wasm32_thread_init, (void *stub, int reserved_slot, int n, int initial_size), {
   if (Module.wasm32Trampoline) return Module.wasm32Trampoline;
-  /* module: type 0 for compiled code, type 1 for (func $go (param i32 i32 i32 i32) (result i32)),
-     where $go tail-calls the table entry given by its last argument */
-  var bytes = new Uint8Array([0,97,115,109,1,0,0,0,
-                              1,16,2,96,3,127,127,127,1,127,96,4,127,127,127,127,1,127,
-                              2,9,1,1,101,1,99,1,112,0,0,
+  /* module: type 0 for compiled code, which has `n` i32 parameters; type 1 for (func $go (param i32 ... i32) (result i32))
+     with one more parameter, where $go tail-calls the table entry given by its last argument;
+     the table has type 0 (as a non-null reference) for its elements, instead of `funcref`, so that
+     a call through the table does not need to check the function's type; section lengths fit in one byte as long as `n` is less than 32 */
+  var types = [2,96,n].concat(new Array(n).fill(127), [1,127,96,n+1], new Array(n+1).fill(127), [1,127]);
+  var body = [0];
+  for (var k = 0; k <= n; k++) body.push(32,k);
+  body.push(19,0,0,11);
+  var bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,types.length].concat(types,
+                             [2,7,1,1,101,1,115,0,0,                   /* import "s", the stub */
                               3,2,1,1,
-                              7,5,1,1,103,0,0,
-                              10,15,1,13,0,32,0,32,1,32,2,32,3,19,0,0,11]);
-  var table = new WebAssembly.Table({ element: "anyfunc", initial: 1 }, wasmTable.get(stub));
-  var go = new WebAssembly.Instance(new WebAssembly.Module(bytes), { e: { c: table } }).exports.g;
+                              4,13,1,64,0,100,0,0,                    /* table of (ref 0) with */
+                              128 | (initial_size & 127), 128 | ((initial_size >> 7) & 127), 128 | ((initial_size >> 14) & 127), (initial_size >> 21) & 127,
+                              210,0,11,                               /* initialized with the stub */
+                              7,9,2,1,103,0,1,1,99,1,0,               /* export "g" and "c" */
+                              10,body.length+2,1,body.length], body));
+  var exports = new WebAssembly.Instance(new WebAssembly.Module(bytes), { e: { s: wasmTable.get(stub) } }).exports;
+  var table = exports.c;
+  var go = exports.g;
   var i = reserved_slot || wasmTable.grow(1);
   wasmTable.set(i, go);
   Module.wasm32Table = table;
@@ -289,10 +304,12 @@ static void ensure_thread(void) {
     int seen = wasm32_worker_log_seen();
     /* the first thread gets here before any other thread is created */
     if (!reserved_slots) reserved_slots = (U32)wasm32_find_reserved_slots();
-    trampoline = (uptr (*)(machine_state *, uptr, int, U32))(uptr)wasm32_thread_init((void *)stub,
+    trampoline = (uptr (*)(machine_state *, uptr WASM32_PARAM_REGS(PARAM_REG_TYPE), U32))(uptr)wasm32_thread_init((void *)stub,
                                                                                     ((reserved_slots > 1)
                                                                                      ? TRAMPOLINE_RESERVED_SLOT
-                                                                                     : 0));
+                                                                                     : 0),
+                                                                                    2 + WASM32_PARAM_REG_COUNT,
+                                                                                    wasm32_initial_table_size);
     table_size = (U32)wasm32_grow(0, (void *)stub); /* the size of a reused table */
     thread_ready = 1;
     if (seen < 0) {
@@ -360,10 +377,11 @@ static void sync_table_size(void) {
 static void instantiate_module(wasm32_module *m);
 
 /* Called in place of a function that is not yet instantiated in this thread */
-static uptr stub(UNUSED machine_state *ms, uptr ip, UNUSED int sub) {
+static uptr stub(machine_state *ms, uptr ip WASM32_PARAM_REGS(PARAM_REG_DECL)) {
   U32 slot = *(U32 *)TO_VOIDP(ip) >> WASM32_SUB_BITS;
   wasm32_module m;
   iptr i;
+  WASM32_PARAM_REGS(PARAM_REG_SAVE)
   s_thread_mutex_lock(&registry_mutex);
   i = find_module(slot);
   if (i >= 0) m = registry[i];
@@ -378,7 +396,8 @@ static uptr stub(UNUSED machine_state *ms, uptr ip, UNUSED int sub) {
 }
 
 /* Called by compiled code for a slot beyond this thread's table */
-static uptr resync(UNUSED machine_state *ms, uptr ip, UNUSED int sub) {
+static uptr resync(machine_state *ms, uptr ip WASM32_PARAM_REGS(PARAM_REG_DECL)) {
+  WASM32_PARAM_REGS(PARAM_REG_SAVE)
   sync_table_size();
   return ip;
 }
@@ -440,6 +459,7 @@ static void wasm32_callable_sync(void);
 # endif
 
 /* Helpers that compiled code calls; keep in sync with "wasm32-gen.ss" */
+# define HELPER_RESYNC 2
 # define HELPER_CALLABLE_VERSION 14
 static void *wasm32_helpers[15] = { (void *)S_pb_interp, (void *)S_ffi_call,
 # ifdef PTHREADS
@@ -481,9 +501,9 @@ void S_pb_interp(ptr tc, void *bytecode) {
 # ifdef PTHREADS
     if ((w >> WASM32_SUB_BITS) >= table_size)
       sync_table_size();
-    ip = trampoline(ms, ip, (int)(w & WASM32_SUB_MASK), w >> WASM32_SUB_BITS);
+    ip = trampoline(ms, ip WASM32_PARAM_REGS(PARAM_REG_ARG), w >> WASM32_SUB_BITS);
 # else
-    ip = ((wasm32_func_t)(uptr)(w >> WASM32_SUB_BITS))(ms, ip, (int)(w & WASM32_SUB_MASK));
+    ip = ((wasm32_func_t)(uptr)(w >> WASM32_SUB_BITS))(ms, ip WASM32_PARAM_REGS(PARAM_REG_ARG));
 # endif
   } while (ip != 0);
 }
@@ -497,20 +517,23 @@ typedef struct {
 
 /* Extra function types of a code object, at `types_offset` within its
    content when that offset is not 0: the number of types, the number
-   of sites, a content offset and type index for each site, where a
-   function body refers to the type with a 5-byte LEB128 to be patched,
-   and the byte length of the encoded types, followed by the types
+   of sites, the number of direct calls, a content offset and type
+   index for each site, where a function body refers to the type with a
+   5-byte LEB128 to be patched, a content offset for a function index to
+   be patched and the content offset of the target's address for each
+   direct call, and the byte length of the encoded types, followed by the types
    padded to 4 bytes, and then a callable's stub: the stub body's
    length (0 if there is no stub), the length of its encoded type,
    the type padded to 4 bytes, and the body */
 typedef struct {
-  U32 n_types, n_sites;
+  U32 n_types, n_sites, n_calls;
 } wasm32_extra_types;
 
 # define EXTRA_TYPES(co, t) ((wasm32_extra_types *)TO_VOIDP((uptr)&CODEIT(co, 0) + (t)->types_offset))
 # define EXTRA_SITES(x) ((U32 *)((x) + 1))
-# define EXTRA_TYPES_LEN(x) (EXTRA_SITES(x)[2 * (x)->n_sites])
-# define EXTRA_TYPES_BYTES(x) ((octet *)&EXTRA_SITES(x)[2 * (x)->n_sites + 1])
+# define EXTRA_CALLS(x) (EXTRA_SITES(x) + 2 * (x)->n_sites)
+# define EXTRA_TYPES_LEN(x) (EXTRA_CALLS(x)[2 * (x)->n_calls])
+# define EXTRA_TYPES_BYTES(x) ((octet *)&EXTRA_CALLS(x)[2 * (x)->n_calls + 1])
 # define PAD4(n) (((n) + 3) & ~(uptr)3)
 # define EXTRA_STUB(x) ((U32 *)(EXTRA_TYPES_BYTES(x) + PAD4(EXTRA_TYPES_LEN(x))))
 # define STUB_BODY_LEN(st) ((st)[0])
@@ -531,7 +554,7 @@ static wasm32_trailer *code_trailer(ptr co) {
   if (len < (iptr)sizeof(wasm32_trailer)) return NULL;
   t = (wasm32_trailer *)TO_VOIDP((uptr)&CODEIT(co, 0) + len - sizeof(wasm32_trailer));
   if (t->magic != WASM32_MAGIC) {
-    if (t->magic == WASM32_OLD_MAGIC)
+    if ((t->magic == WASM32_OLD_MAGIC) || (t->magic == WASM32_OLD_MAGIC2))
       S_error_abort("wasm32: code was compiled for an older version; recompile it");
     return NULL;
   }
@@ -618,10 +641,12 @@ static octet *put_uleb(octet *p, uptr n) {
 static iptr stats_modules, stats_codes, stats_entries;
 static uptr stats_bytes;
 static double stats_ms;
+static iptr stats_direct, stats_forwarded;
 
 static void report_stats(void) {
-  fprintf(stderr, "wasm32: %ld modules (%ld released), %ld code objects, %ld entries, %lu body bytes, %.0f ms to install\n",
-          (long)stats_modules, (long)stats_released, (long)stats_codes, (long)stats_entries, (unsigned long)stats_bytes, stats_ms);
+  fprintf(stderr, "wasm32: %ld modules (%ld released), %ld code objects, %ld entries, %lu body bytes, %ld direct calls (%ld forwarded), %.0f ms to install\n",
+          (long)stats_modules, (long)stats_released, (long)stats_codes, (long)stats_entries, (unsigned long)stats_bytes,
+          (long)stats_direct, (long)stats_forwarded, stats_ms);
 }
 
 static void init_stats(void) {
@@ -666,7 +691,7 @@ static const octet module_imports[] = {
   5,
   1, 'e', 1, 'm', 2, 3, 0, 0x80, 0x80, 4, /* shared memory, min 0, max 4GB */
   1, 'e', 1, 't', 1, 0x70, 0, 0,    /* table 0, Emscripten's: funcref table, min 0 */
-  1, 'e', 1, 'c', 1, 0x70, 0, 0,    /* table 1, for compiled code */
+  1, 'e', 1, 'c', 1, 0x64, 0, 0, 0, /* table 1, for compiled code: (ref 0) table, min 0 */
   1, 'e', 1, 'h', 3, 0x7F, 0,       /* helpers: immutable i32 global */
   1, 'e', 1, 'b', 3, 0x7F, 0        /* table base: immutable i32 global */
 };
@@ -680,6 +705,78 @@ static const octet module_imports[] = {
 };
 # endif
 
+/* Writes `n` as a 5-byte LEB128, which is how a compiled function body
+   has an index that needs to be patched */
+static void patch_uleb(octet *q, U32 n) {
+  q[0] = 0x80 | (n & 0x7F);
+  q[1] = 0x80 | ((n >> 7) & 0x7F);
+  q[2] = 0x80 | ((n >> 14) & 0x7F);
+  q[3] = 0x80 | ((n >> 21) & 0x7F);
+  q[4] = (n >> 28) & 0x7F;
+}
+
+/* For resolving direct calls: code objects sorted by address */
+typedef struct { uptr start, end; ptr co; U32 fn; } code_range;
+
+static int compare_code_ranges(const void *a, const void *b) {
+  uptr x = ((const code_range *)a)->start, y = ((const code_range *)b)->start;
+  return (x < y) ? -1 : (x > y);
+}
+
+/* Returns the index in the module of the function that has an entry at
+   address `ip`, or -1 if it's not in the module */
+static iptr find_function(code_range *ranges, iptr count, uptr ip) {
+  iptr lo = 0, hi = count, j;
+  U32 k, e;
+  while (lo < hi) {
+    iptr mid = (lo + hi) / 2;
+    if (ranges[mid].end <= ip) lo = mid + 1; else hi = mid;
+  }
+  if ((lo < count) && (ranges[lo].start <= ip)) {
+    wasm32_trailer *t = code_trailer(ranges[lo].co);
+    wasm32_piece *pieces = TRAILER_PIECES(t);
+    U32 *entries = TRAILER_ENTRIES(t);
+    for (j = 0, e = 0; j < (iptr)t->n_pieces; j++)
+      for (k = 0; k < pieces[j].n_entries; k++, e++)
+        if (entries[e] == ip - ranges[lo].start)
+          return ranges[lo].fn + j;
+  }
+  return -1;
+}
+
+/* Writes a function that forwards its arguments to the function that
+   is found through the dispatch word at its address argument; it is
+   the target of a direct call to code that is in a different module,
+   which can happen when a batch is too large for one module */
+# define FORWARD_MAX_BYTES (64 + 4 * (2 + WASM32_PARAM_REG_COUNT))
+static octet *put_forward(octet *p) {
+  octet *len = p++;
+  int i, n = 2 + WASM32_PARAM_REG_COUNT; /* also the index of the local variable */
+  *(p++) = 1; *(p++) = 1; *(p++) = 0x7F;                               /* one i32 local */
+  *(p++) = 0x20; *(p++) = 1; *(p++) = 0x28; *(p++) = 2; *(p++) = 0;    /* load dispatch word */
+  *(p++) = 0x41; *(p++) = WASM32_SUB_BITS; *(p++) = 0x76;              /* shift to get slot */
+  *(p++) = 0x21; *(p++) = n;
+# ifdef PTHREADS
+  /* as in compiled code, call `resync` if this thread's table is too small */
+  *(p++) = 0x20; *(p++) = n; *(p++) = 0xFC; *(p++) = 16; *(p++) = 1; *(p++) = 0x4F; /* slot >= table.size */
+  *(p++) = 0x04; *(p++) = 0x40;
+  for (i = 0; i < n; i++) { *(p++) = 0x20; *(p++) = i; }
+  *(p++) = 0x23; *(p++) = 0; *(p++) = 0x28; *(p++) = 2; *(p++) = HELPER_RESYNC * sizeof(void *);
+  *(p++) = 0x13; *(p++) = 0; *(p++) = 0;
+  *(p++) = 0x0B;
+# endif
+  for (i = 0; i < n; i++) { *(p++) = 0x20; *(p++) = i; }
+  *(p++) = 0x20; *(p++) = n;
+# ifdef PTHREADS
+  *(p++) = 0x13; *(p++) = 0; *(p++) = 1;
+# else
+  *(p++) = 0x13; *(p++) = 0; *(p++) = 0;
+# endif
+  *(p++) = 0x0B;
+  *len = (octet)(p - len - 1); /* fits in 7 bits */
+  return p;
+}
+
 static void install_batch(ptr *codes, iptr count, uptr body_bytes) {
   iptr i, j, k, e, total = 0, fn, n_extra_types = 0, type_base;
   uptr extra_type_bytes = 0;
@@ -687,6 +784,8 @@ static void install_batch(ptr *codes, iptr count, uptr body_bytes) {
   octet *bytes, *p, *sec, *sub;
   int base;
   U32 live;
+  code_range *ranges = NULL;
+  iptr n_calls = 0, call, forward = 0, *call_fns = NULL;
 
   double start_ms = emscripten_get_now();
 
@@ -700,8 +799,41 @@ static void install_batch(ptr *codes, iptr count, uptr body_bytes) {
       wasm32_extra_types *x = EXTRA_TYPES(codes[i], t);
       n_extra_types += x->n_types;
       extra_type_bytes += EXTRA_TYPES_LEN(x);
+      n_calls += x->n_calls;
     }
   }
+
+  if (n_calls > 0) {
+    /* find the target of each direct call */
+    ranges = malloc(count * sizeof(code_range));
+    call_fns = malloc(n_calls * sizeof(iptr));
+    for (i = 0, fn = 0; i < count; i++) {
+      ranges[i].co = codes[i];
+      ranges[i].start = (uptr)&CODEIT(codes[i], 0);
+      ranges[i].end = ranges[i].start + CODELEN(codes[i]);
+      ranges[i].fn = (U32)fn;
+      fn += code_trailer(codes[i])->n_pieces;
+    }
+    qsort(ranges, count, sizeof(code_range), compare_code_ranges);
+    for (i = 0, call = 0; i < count; i++) {
+      wasm32_trailer *t = code_trailer(codes[i]);
+      if (t->types_offset) {
+        wasm32_extra_types *x = EXTRA_TYPES(codes[i], t);
+        for (k = 0; k < (iptr)x->n_calls; k++, call++) {
+          uptr ip = *(U32 *)TO_VOIDP((uptr)&CODEIT(codes[i], 0) + EXTRA_CALLS(x)[2 * k + 1]);
+          call_fns[call] = find_function(ranges, count, ip);
+          if (call_fns[call] < 0) {
+            call_fns[call] = total;
+            forward = 1;
+            stats_forwarded++;
+          }
+        }
+      }
+    }
+    stats_direct += n_calls;
+    free(ranges);
+  }
+
   stats_modules++;
   stats_codes += count;
   stats_bytes += body_bytes;
@@ -719,9 +851,10 @@ static void install_batch(ptr *codes, iptr count, uptr body_bytes) {
   }
 
   max_len = 8 + (1 + 2 * ULEB_MAX + sizeof(module_types) + extra_type_bytes) + (1 + ULEB_MAX + sizeof(module_imports))
-    + (1 + 2 * ULEB_MAX + total) + (1 + 3 * ULEB_MAX + 4 + total * ULEB_MAX)
+    + (1 + 2 * ULEB_MAX + total) + (1 + 3 * ULEB_MAX + 6 + total * (ULEB_MAX + 2))
     + (1 + 2 * ULEB_MAX + total * ULEB_MAX + body_bytes)
-    + (1 + 3 * ULEB_MAX + 5 + total * (3 * ULEB_MAX + 4 * MAX_NAME_CHARS + 16));
+    + (1 + 3 * ULEB_MAX + 5 + total * (3 * ULEB_MAX + 4 * MAX_NAME_CHARS + 16))
+    + 1 + FORWARD_MAX_BYTES;
   p = bytes = malloc(max_len);
 
 # define START_SECTION(id) (*(p++) = (id), sec = p, p += ULEB_MAX)
@@ -750,26 +883,33 @@ static void install_batch(ptr *codes, iptr count, uptr body_bytes) {
   END_SECTION();
 
   START_SECTION(3);
-  p = put_uleb(p, total);
-  for (i = 0; i < total; i++) *(p++) = 0;
+  p = put_uleb(p, total + forward);
+  for (i = 0; i < total + forward; i++) *(p++) = 0;
   END_SECTION();
 
   START_SECTION(9); /* elements: functions into the table at `b` */
   *(p++) = 1;
 # ifdef PTHREADS
-  *(p++) = 2; *(p++) = 1; /* table 1 */
+  *(p++) = 6; *(p++) = 1; /* table 1, with expressions as elements */
   *(p++) = 0x23; *(p++) = 1; *(p++) = 0x0B;
-  *(p++) = 0; /* funcref */
+  *(p++) = 0x64; *(p++) = 0; /* (ref 0) */
 # else
   *(p++) = 0; *(p++) = 0x23; *(p++) = 1; *(p++) = 0x0B;
 # endif
   p = put_uleb(p, total);
-  for (i = 0; i < total; i++) p = put_uleb(p, i);
+  for (i = 0; i < total; i++) {
+# ifdef PTHREADS
+    *(p++) = 0xD2; p = put_uleb(p, i); *(p++) = 0x0B; /* ref.func */
+# else
+    p = put_uleb(p, i);
+# endif
+  }
   END_SECTION();
 
   START_SECTION(10);
-  p = put_uleb(p, total);
+  p = put_uleb(p, total + forward);
   type_base = module_types[0];
+  call = 0;
   for (i = 0; i < count; i++) {
     ptr co = codes[i];
     wasm32_trailer *t = code_trailer(co);
@@ -785,20 +925,23 @@ static void install_batch(ptr *codes, iptr count, uptr body_bytes) {
         for (k = 0; k < (iptr)x->n_sites; k++) {
           U32 off = sites[2 * k];
           if ((off >= start) && (off < start + len)) {
-            octet *q = p + (off - start);
-            U32 n = (U32)type_base + sites[2 * k + 1];
-            q[0] = 0x80 | (n & 0x7F);
-            q[1] = 0x80 | ((n >> 7) & 0x7F);
-            q[2] = 0x80 | ((n >> 14) & 0x7F);
-            q[3] = 0x80 | ((n >> 21) & 0x7F);
-            q[4] = (n >> 28) & 0x7F;
+            patch_uleb(p + (off - start), (U32)type_base + sites[2 * k + 1]);
           }
+        }
+        /* patch targets of direct calls */
+        sites = EXTRA_CALLS(x);
+        for (k = 0; k < (iptr)x->n_calls; k++) {
+          U32 off = sites[2 * k];
+          if ((off >= start) && (off < start + len))
+            patch_uleb(p + (off - start), (U32)call_fns[call + k]);
         }
       }
       p += len;
     }
-    if (x) type_base += x->n_types;
+    if (x) { type_base += x->n_types; call += x->n_calls; }
   }
+  if (forward) p = put_forward(p);
+  free(call_fns);
   END_SECTION();
 
   START_SECTION(0); /* custom "name" section with function names */
@@ -988,11 +1131,13 @@ void S_wasm32_install_codes(ptr *codes, iptr n) {
     install_batch(codes + start, count, body_bytes);
 }
 
+/* Drops a thread's pending code objects. That's needed when an error
+   interrupts reading code, because the pending list would otherwise
+   keep partially initialized code objects reachable for a collection
+   and for the next install. It's also needed when a thread is being
+   destroyed, because a later thread could get the same thread context. */
+void S_wasm32_drop_pending(UNUSED ptr tc) {
 # ifdef PTHREADS
-/* Drops pending code objects of a thread that is being destroyed:
-   they will never be installed, and a later thread could get the
-   same thread context and install them */
-void S_wasm32_thread_exited(ptr tc) {
   ptr prev = Snil, l;
   s_thread_mutex_lock(&registry_mutex);
   for (l = S_G.wasm32_pending; l != Snil; l = Scdr(l)) {
@@ -1005,8 +1150,10 @@ void S_wasm32_thread_exited(ptr tc) {
       prev = l;
   }
   s_thread_mutex_unlock(&registry_mutex);
-}
+# else
+  S_G.wasm32_pending = Snil;
 # endif
+}
 
 /* Installs functions for all code objects created since the last call */
 void S_wasm32_install_pending(UNUSED ptr tc) {

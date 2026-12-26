@@ -458,13 +458,13 @@ extern void S_em_free_table_slot(int slot);
 # endif
 # ifdef WASM32
 extern void S_wasm32_note_code(ptr co);
+extern void S_wasm32_drop_pending(ptr tc);
 extern void S_wasm32_install_pending(ptr tc);
 extern void S_wasm32_install_codes(ptr *codes, iptr n);
 extern void S_wasm32_collect_codes(IGEN max_cg, ptr (*survivor)(ptr co, IGEN *g));
 #  ifdef PTHREADS
 extern void S_wasm32_sync_callables(void);
 extern void S_wasm32_reactivated(void);
-extern void S_wasm32_thread_exited(ptr tc);
 #  endif
 # endif
 #endif

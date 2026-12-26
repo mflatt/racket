@@ -404,6 +404,9 @@ static void do_error(iptr type, const char *who, const char *s, ptr args) {
 
     /* in case error is during fasl read: */
     S_thread_end_code_write(tc, static_generation, 0, NULL, 0);
+#ifdef WASM32
+    S_wasm32_drop_pending(tc);
+#endif
 
     TRAP(tc) = (ptr)1;
     AC0(tc) = (ptr)1;

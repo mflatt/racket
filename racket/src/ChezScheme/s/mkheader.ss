@@ -566,11 +566,14 @@
                                   (append (list #x60 (length args))
                                           (map wasm-type args)
                                           (if (eq? ret 'void) (list 0) (list 1 (wasm-type ret)))))]
-                     [types (cons (func-type 'uptr '(uptr uptr uptr))
+                     [types (cons (func-type 'uptr (append '(uptr uptr) (map (lambda (r) 'uptr) (constant wasm32-param-regs))))
                                   (map (lambda (p) (func-type (caar p) (cdar p))) protos))]
                      [content (let ([n (length types)])
                                 (unless (< n 128) ($oops (quote mkheader) "too many prototypes"))
                                 (cons n (apply append types)))])
+                (nl) (comment "Registers passed as arguments to code-object functions.")
+                (pr "#define WASM32_PARAM_REG_COUNT ~a~%" (length (constant wasm32-param-regs)))
+                (pr "#define WASM32_PARAM_REGS(X)~{ X(~a)~}~%" (constant wasm32-param-regs))
                 (nl) (comment "Wasm type section for code-object functions.")
                 (pr "#define WASM32_TYPE_SECTION_LEN ~a~%" (length content))
                 (pr "#define WASM32_TYPE_SECTION {~{~a~^, ~}}~%" content))]

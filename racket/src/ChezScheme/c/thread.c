@@ -272,7 +272,7 @@ static IBOOL destroy_thread(ptr tc) {
   status = 0;
   tc_mutex_acquire();
 #ifdef WASM32
-  S_wasm32_thread_exited(tc);
+  S_wasm32_drop_pending(tc);
 #endif
   ls = &S_threads;
   while (*ls != Snil) {

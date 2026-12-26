@@ -1425,6 +1425,16 @@
 (define-constant pb-reg-count (constant-case architecture [(pb wasm32) 16] [else 0]))
 (define-constant pb-fpreg-count (constant-case architecture [(pb wasm32) 8] [else 0]))
 (define-constant pb-call-arena-size (constant-case architecture [(pb wasm32) 128] [else 0]))
+;; Registers that are passed as parameters between Wasm functions for
+;; compiled code, instead of through the thread context; see "wasm32-gen.ss".
+;; A Wasm engine passes only so many arguments in machine registers (6
+;; integers for V8 on AArch64, including 2 that are not listed here), and
+;; a longer list was slower.
+(define-constant wasm32-param-regs (constant-case architecture [(wasm32) '(1 4 9 3)] [else '()])) ; %sfp %ac0 %r9 %trap
+;; With threads, every thread's table for compiled code has at least
+;; this many slots, so a transfer to a lower slot does not need to
+;; check the table's size
+(define-constant wasm32-initial-table-size 32768)
 (define-constant wasm32-seen-count (constant-case architecture [(wasm32) 1] [else 0]))
 
 ;; ---------------------------------------------------------------------

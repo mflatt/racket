@@ -1651,9 +1651,23 @@ computes the location of its code object from the address that it
 receives, so code moved by the GC or copied for a foreign callable
 does not need a new module.
 
+A jump to a known address in a different code object of the same
+compilation unit skips the table and uses a direct `return_call`. The
+compiler does not know how code objects will be grouped into modules,
+so the function index in the instruction is a placeholder, and the
+code object records the instruction's position with the position of
+the literal word that holds the target address. The kernel finds the
+target from that address when it creates a module. If the target is in
+a different module, because a compilation unit is too large for one
+module, the kernel directs the call to a function that it adds to the
+module to forward the jump through the table.
+
 Within a function, registers are Wasm locals, with loads and stores
 to the thread context only at entries, exits, and C calls; an
 analysis of each function body picks the registers to load and store.
+The registers listed in `wasm32-param-regs` (in "cmacros.ss") are
+instead passed as arguments at a transfer, so they are up-to-date in
+the thread context only when a function returns to C or calls C.
 To avoid storing registers that are dead at a jump's target, register
 allocation records the registers live at each jump, and instruction
 selection puts that set in a `nop` instruction ahead of the jump.
@@ -1734,7 +1748,13 @@ globally, so a dispatch word means the same function in every thread,
 and the kernel keeps every module's bytes in a registry, so that a
 thread can instantiate a module that another thread installed. A
 thread's table grows only when a dispatch finds a slot beyond its end,
-which compiled code checks before each transfer, and an unused slot
+which compiled code checks before each transfer. Since getting a
+table's size is relatively slow, every thread's table starts with
+`wasm32-initial-table-size` slots (in "cmacros.ss"), and compiled code
+first compares a slot to that constant. The table's element type is a
+non-null reference to the type of compiled functions, instead of
+`funcref`, so a call through the table does not have to check the
+function's type. An unused slot
 holds a stub that instantiates the slot's module in the current
 thread; the growth and the stub both return to the C loop in
 `S_pb_interp`, which dispatches again, and C calls into the table
